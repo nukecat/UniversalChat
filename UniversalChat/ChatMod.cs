@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Brigadier.NET.Tree;
 using MelonLoader;
 using UnityEngine;
@@ -33,11 +34,15 @@ namespace UniversalChat
             public string Apply;       // full input after accepting
             public int Caret;          // caret position after accepting
             public bool Selectable;    // false = just a hint row (e.g. an argument placeholder)
+            public bool Error;         // red syntax-error row (never shown together with suggestions)
+            public int Start;          // index in the input where the completed / offending text starts
         }
 
         readonly List<Sug> sugs = new List<Sug>();   // selectable entries first, then hint rows
         int selectableCount;
         int suggestIndex = -1;
+        int sugStart;          // index in `input` the suggestion box lines up with
+        int collectStart;      // scratch: first start reported while collecting (-1 = none yet)
         string lastInput;
         int lastCaret = -1;
         int caret;
@@ -48,6 +53,11 @@ namespace UniversalChat
         MelonPreferences_Entry<int> cfgFontSize;
         MelonPreferences_Entry<float> cfgScale;
         MelonPreferences_Entry<float> cfgWidth;
+        MelonPreferences_Entry<float> cfgInputWidth;
+        MelonPreferences_Entry<string> cfgSide;
+        MelonPreferences_Entry<float> cfgOffsetX;
+        MelonPreferences_Entry<float> cfgOffsetY;
+        MelonPreferences_Entry<bool> cfgErrors;
         MelonPreferences_Entry<float> cfgOpacity;
         MelonPreferences_Entry<float> cfgFadeDelay;
         MelonPreferences_Entry<int> cfgClosedLines;
@@ -57,6 +67,7 @@ namespace UniversalChat
         MelonPreferences_Entry<bool> cfgRichInput;
         MelonPreferences_Entry<bool> cfgDebug;
         MelonPreferences_Entry<string> cfgRenderer;
+        MelonPreferences_Entry<string> cfgTextEngine;
         bool useUgui;
 
         GUIStyle lineStyle, shadowStyle, inputStyle, menuStyle;
@@ -71,7 +82,12 @@ namespace UniversalChat
             cfgName         = cat.CreateEntry("PlayerName", "Player");
             cfgFontSize     = cat.CreateEntry("FontSize", 16);
             cfgScale        = cat.CreateEntry("Scale", 1f);
-            cfgWidth        = cat.CreateEntry("WidthPercent", 0.4f);
+            cfgWidth        = cat.CreateEntry("WidthPercent", 0.4f, description: "Width of the message list, as a fraction of the screen width.");
+            cfgInputWidth   = cat.CreateEntry("InputWidthPercent", 0f, description: "Width of the input bar, as a fraction of the screen width. 0 = same as WidthPercent.");
+            cfgSide         = cat.CreateEntry("Side", "LEFT", description: "LEFT or RIGHT: the screen edge the chat (messages, input and suggestions) sticks to.");
+            cfgOffsetX      = cat.CreateEntry("OffsetX", 8f, description: "Gap between the chosen screen edge and the chat, in chat pixels.");
+            cfgOffsetY      = cat.CreateEntry("OffsetY", 8f, description: "Gap between the bottom of the screen and the chat, in chat pixels.");
+            cfgErrors       = cat.CreateEntry("ShowSyntaxErrors", true, description: "Show red command errors (wrong argument type, unknown command, too many arguments) when there are no suggestions.");
             cfgOpacity      = cat.CreateEntry("BackgroundOpacity", 0.5f);
             cfgFadeDelay    = cat.CreateEntry("FadeDelaySeconds", 8f);
             cfgClosedLines  = cat.CreateEntry("VisibleLinesClosed", 10);
@@ -81,6 +97,7 @@ namespace UniversalChat
             cfgRichInput    = cat.CreateEntry("AllowRichTextInput", false);
             cfgDebug        = cat.CreateEntry("DebugInput", false);
             cfgRenderer     = cat.CreateEntry("Renderer", "UGUI");   // "UGUI" or "IMGUI"
+            cfgTextEngine   = cat.CreateEntry("TextEngine", "AUTO"); // uGUI only: "AUTO" (TextMeshPro if usable) or "LEGACY"
 
             ChatAPI.LocalName = cfgName.Value;
             useUgui = string.Equals(cfgRenderer.Value, "UGUI", StringComparison.OrdinalIgnoreCase);
@@ -123,10 +140,11 @@ namespace UniversalChat
 
         void AddLine(string text)
         {
+            if (!tmpActive) text = ChatFormat.StripSprites(text);   // only TextMeshPro can draw <sprite> tags
             lines.Add(new Line
             {
                 Text = text,
-                Shadow = ChatFormat.StripColors(text),
+                Shadow = ChatFormat.ForShadow(text),
                 Time = Time.unscaledTime
             });
             int max = Mathf.Max(20, cfgMaxHistory.Value);
@@ -325,6 +343,36 @@ namespace UniversalChat
             finally { GUI.matrix = oldMatrix; GUI.color = oldColor; }
         }
 
+        // ------------------------------------------------------------ layout (shared by both renderers)
+
+        const float SugPad = 4f;   // horizontal padding inside a suggestion row
+
+        bool SideRight { get { return string.Equals(cfgSide.Value, "RIGHT", StringComparison.OrdinalIgnoreCase); } }
+
+        /// <summary>Width of the message list for a screen (or canvas) of the given width.</summary>
+        float ChatWidthFor(float screenW) { return Mathf.Clamp(screenW * cfgWidth.Value, 320f, 960f); }
+
+        /// <summary>Width of the input bar. InputWidthPercent = 0 means "same as the message list".</summary>
+        float InputWidthFor(float screenW)
+        {
+            float pct = cfgInputWidth.Value > 0f ? cfgInputWidth.Value : cfgWidth.Value;
+            return Mathf.Clamp(screenW * pct, 320f, 960f);
+        }
+
+        /// <summary>X of a child of the given width inside a block of width blockW: flush with the chosen side.</summary>
+        float AlignX(float blockW, float childW) { return SideRight ? blockW - childW : 0f; }
+
+        /// <summary>Width of a text prefix. The trailing "|" keeps trailing spaces from being ignored.</summary>
+        float PrefixWidthGui(int count)
+        {
+            count = Mathf.Clamp(count, 0, input.Length);
+            if (count == 0) return 0f;
+            measure.text = input.Substring(0, count) + "|";
+            float a = inputStyle.CalcSize(measure).x;
+            measure.text = "|";
+            return a - inputStyle.CalcSize(measure).x;
+        }
+
         void DrawChat(float sw, float sh, Event e)
         {
             int fs = Mathf.Clamp(cfgFontSize.Value, 8, 64);
@@ -333,16 +381,21 @@ namespace UniversalChat
             inputStyle.fontSize = fs;
             menuStyle.fontSize = fs;
 
-            float margin = 8f;
-            float w = Mathf.Clamp(sw * cfgWidth.Value, 320f, 960f);
+            float chatW = ChatWidthFor(sw);
+            float inputW = InputWidthFor(sw);
+            float blockW = Mathf.Max(chatW, inputW);
+            float offX = Mathf.Max(0f, cfgOffsetX.Value);
+            float offY = Mathf.Max(0f, cfgOffsetY.Value);
+
+            float blockX = SideRight ? sw - offX - blockW : offX;
             float inputH = fs + 10f;
-            float inputY = sh - margin - inputH;
+            float inputY = sh - offY - inputH;
             float bottom = inputY - 4f;
 
             bool open = ChatAPI.IsOpen;
 
-            if (e.type == EventType.Repaint) DrawLines(margin, bottom, w, open);
-            if (open) DrawInput(margin, inputY, w, inputH);
+            if (e.type == EventType.Repaint) DrawLines(blockX + AlignX(blockW, chatW), bottom, chatW, open);
+            if (open) DrawInput(blockX + AlignX(blockW, inputW), inputY, inputW, inputH, blockX, blockW);
         }
 
         float Fade(float age)
@@ -384,21 +437,22 @@ namespace UniversalChat
             GUI.color = Color.white;
         }
 
-        void DrawInput(float x, float y, float w, float h)
+        void DrawInput(float x, float y, float w, float h, float blockX, float blockW)
         {
             RefreshSuggestions();
             if (Event.current.type != EventType.Repaint) return;
-
-            if (sugs.Count > 0) DrawSuggestions(x, y, w);
-
-            GUI.color = new Color(0f, 0f, 0f, Mathf.Clamp01(cfgOpacity.Value + 0.1f));
-            GUI.DrawTexture(new Rect(x, y, w, h), Texture2D.whiteTexture);
-            GUI.color = Color.white;
 
             caret = Mathf.Clamp(caret, 0, input.Length);
             measure.text = input.Substring(0, caret);
             float caretX = caret == 0 ? 0f : inputStyle.CalcSize(measure).x;
             float offset = Mathf.Max(0f, caretX - (w - 20f));   // scroll long lines
+
+            // the suggestion box lines up with where the typed text actually is on screen
+            if (sugs.Count > 0) DrawSuggestions(x + 4f - offset, y, blockX, blockW);
+
+            GUI.color = new Color(0f, 0f, 0f, Mathf.Clamp01(cfgOpacity.Value + 0.1f));
+            GUI.DrawTexture(new Rect(x, y, w, h), Texture2D.whiteTexture);
+            GUI.color = Color.white;
 
             GUI.BeginGroup(new Rect(x + 4f, y, w - 8f, h));
             GUI.Label(new Rect(-offset, 0f, 4000f, h), input, inputStyle);
@@ -419,15 +473,36 @@ namespace UniversalChat
             sugs.Clear();
             selectableCount = 0;
             suggestIndex = -1;
+            sugStart = 0;
             sugRev++;
         }
 
-        /// <summary>Makes text safe for Unity rich text: "&lt;x&gt;" would otherwise be parsed as a tag.</summary>
+        /// <summary>Makes text safe for rich text: "&lt;x&gt;" would otherwise be parsed as a tag.
+        /// TextMeshPro has &lt;noparse&gt;; legacy Text / IMGUI get look-alike glyphs instead.</summary>
         static string Safe(string text)
         {
-            return string.IsNullOrEmpty(text) ? text : text.Replace('<', '\u2039').Replace('>', '\u203A');
+            if (string.IsNullOrEmpty(text)) return text;
+            if (tmpActive) return "<noparse>" + text + "</noparse>";
+            return text.Replace('<', '\u2039').Replace('>', '\u203A');
         }
 
+        /// <summary>Rich text for one row of the box: suggestion, hint or error.</summary>
+        static string RowMarkup(Sug sg, bool selected)
+        {
+            if (sg.Error) return ChatFormat.Colorize(sg.Label, ChatFormat.Red);
+
+            string label = selected
+                ? ChatFormat.Bold(ChatFormat.Colorize(sg.Label, ChatFormat.Yellow))
+                : ChatFormat.Colorize(sg.Label, sg.Selectable ? "#DDDDDD" : "#8A8A8A");
+            if (!string.IsNullOrEmpty(sg.Hint))
+                label += "   " + ChatFormat.Colorize(sg.Hint, selected ? "#AAAAAA" : "#7A7A7A");
+            return label;
+        }
+
+        bool ErrorsEnabled { get { return cfgErrors.Value && ChatAPI.ShowSyntaxErrors; } }
+
+        /// <summary>The box shows ONE of: suggestions (+ argument hints), or a syntax error. Never both.
+        /// Priority: selectable suggestions > error > hints.</summary>
         void RefreshSuggestions()
         {
             if (input == lastInput && caret == lastCaret) return;
@@ -447,6 +522,7 @@ namespace UniversalChat
             var seenHints = new HashSet<string>();
             var literals = new List<Sug>();
             var hints = new List<Sug>();
+            collectStart = -1;
 
             // one list for the player, built from every tree (earlier trees win on name clashes)
             foreach (var tree in ChatAPI.Trees)
@@ -454,12 +530,34 @@ namespace UniversalChat
 
             literals.Sort((a, b) => string.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase));
 
-            sugs.AddRange(literals);
-            selectableCount = literals.Count;
-            sugs.AddRange(hints);
-            suggestIndex = selectableCount > 0 ? 0 : -1;
+            if (literals.Count > 0)
+            {
+                sugs.AddRange(literals);
+                selectableCount = literals.Count;
+                sugs.AddRange(hints);
+                suggestIndex = 0;
+                sugStart = collectStart >= 0 ? collectStart : plen;
+            }
+            else
+            {
+                // nothing left to complete: is the line wrong?
+                Sug err = ErrorsEnabled ? FindError(prefix, cmd) : null;
+                if (err != null)
+                {
+                    sugs.Add(err);
+                    sugStart = err.Start;
+                }
+                else if (hints.Count > 0)
+                {
+                    sugs.AddRange(hints);
+                    sugStart = collectStart >= 0 ? collectStart : plen;
+                }
+            }
             sugRev++;
         }
+
+        /// <summary>The box lines up with the first thing that was added (earlier trees win).</summary>
+        void NoteStart(int inputIndex) { if (collectStart < 0) collectStart = inputIndex; }
 
         void Collect(Brigadier.NET.CommandDispatcher<ChatSource> dispatcher, string prefix, string cmd, int cursor,
                      HashSet<string> seen, HashSet<string> seenHints, List<Sug> literals, List<Sug> hints)
@@ -501,13 +599,15 @@ namespace UniversalChat
                             ? usage.Substring(lit.Literal.Length).Trim() : "";
 
                         seen.Add(lit.Literal);
+                        NoteStart(plen + start);
                         literals.Add(new Sug
                         {
                             Label = Safe(lit.Literal),
                             Hint = Safe(branch),
                             Apply = prefix + head + insert + tail,
                             Caret = plen + head.Length + insert.Length,
-                            Selectable = true
+                            Selectable = true,
+                            Start = plen + start
                         });
                     }
                     else
@@ -515,7 +615,10 @@ namespace UniversalChat
                         // argument node: show the branch as a (non-selectable) hint, e.g. "<x> <y>"
                         string label = Safe(usage);
                         if (seenHints.Add(label))
-                            hints.Add(new Sug { Label = label, Selectable = false });
+                        {
+                            NoteStart(plen + start);
+                            hints.Add(new Sug { Label = label, Selectable = false, Start = plen + start });
+                        }
                     }
                 }
 
@@ -526,18 +629,98 @@ namespace UniversalChat
                     foreach (var sug in task.Result.List)
                     {
                         if (!seen.Add(sug.Text)) continue;
+                        NoteStart(plen + sug.Range.Start);
                         literals.Add(new Sug
                         {
                             Label = Safe(sug.Text),
                             Apply = prefix + sug.Apply(cmd),
                             Caret = plen + sug.Range.Start + sug.Text.Length,
-                            Selectable = true
+                            Selectable = true,
+                            Start = plen + sug.Range.Start
                         });
                     }
                 }
             }
             catch { }
         }
+
+        // ------------------------------------------------------------ syntax errors
+
+        // Brigadier appends " at position N: ...<--[HERE]" to its messages; the box only wants the first part.
+        static readonly Regex ErrorContext = new Regex(@"\s+at position \d+:.*$", RegexOptions.Singleline);
+
+        static string CleanError(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return "";
+            return ErrorContext.Replace(message, "").Replace("<--[HERE]", "").Trim();
+        }
+
+        /// <summary>
+        /// Minecraft-style error for the whole line, or null if some tree accepts it. Only parses, never executes.
+        ///   - nothing matched at all           -> Unknown command
+        ///   - an argument failed to parse      -> the parser's own message (Expected float, ...)
+        ///   - no branch accepts the next word  -> Unknown argument
+        ///   - input left after a finished path -> Unexpected argument (too many arguments)
+        /// An unfinished command is NOT an error (the hint row already shows what comes next), and trailing
+        /// spaces are not either (the next argument is just being typed).
+        /// </summary>
+        Sug FindError(string prefix, string cmd)
+        {
+            int plen = prefix.Length;
+            var source = new ChatSource(ChatAPI.LocalName);
+            Sug best = null;
+            int bestPos = -1;
+
+            foreach (var tree in ChatAPI.Trees)
+            {
+                try
+                {
+                    if (tree.GetRoot().Children.Count == 0) continue;   // an empty tree knows nothing, so it cannot object
+
+                    var parse = tree.Parse(cmd, source);
+
+                    int cur = Mathf.Clamp(parse.Reader.Cursor, 0, cmd.Length);
+                    string rest = cmd.Substring(cur).TrimStart();
+                    if (rest.Length == 0) return null;             // fully read: this tree accepts the line
+
+                    int sp = rest.IndexOf(' ');
+                    string token = sp >= 0 ? rest.Substring(0, sp) : rest;
+                    int pos = cmd.Length - rest.Length;            // where the offending word starts
+
+                    string message;
+                    if (parse.Context.Range.IsEmpty)
+                    {
+                        if (!ChatAPI.ShowUnknownCommandErrors) continue;
+                        message = "Unknown command '" + token + "'";
+                    }
+                    else
+                    {
+                        string typeError = null;                   // the first non-"Expected literal" failure
+                        foreach (var ex in parse.Exceptions.Values)
+                        {
+                            string m = CleanError(ex.Message);
+                            if (m.Length == 0 || m.StartsWith("Expected literal", StringComparison.OrdinalIgnoreCase)) continue;
+                            typeError = m;
+                            break;
+                        }
+
+                        if (typeError != null) message = typeError;
+                        else if (parse.Exceptions.Count > 0) message = "Unknown argument '" + token + "'";
+                        else message = "Unexpected argument '" + token + "'";
+                    }
+
+                    if (pos > bestPos)   // the tree that got furthest knows best what went wrong
+                    {
+                        bestPos = pos;
+                        best = new Sug { Label = Safe(message), Error = true, Selectable = false, Start = plen + pos };
+                    }
+                }
+                catch { }
+            }
+            return best;
+        }
+
+        // ------------------------------------------------------------ suggestion navigation
 
         /// <summary>Up/Down inside the suggestion box. Returns false when there is nothing to move through.</summary>
         bool MoveSuggestion(int dir)
@@ -557,7 +740,9 @@ namespace UniversalChat
             caret = Mathf.Clamp(s.Caret, 0, input.Length);
         }
 
-        void DrawSuggestions(float x, float inputY, float w)
+        /// <summary>IMGUI box. textX = where the typed text starts on screen (already scrolled);
+        /// the box lines up with the word at sugStart and is kept inside [blockX, blockX + blockW].</summary>
+        void DrawSuggestions(float textX, float inputY, float blockX, float blockW)
         {
             int total = sugs.Count;
             int rows = Mathf.Min(total, 8);
@@ -571,11 +756,14 @@ namespace UniversalChat
                 measure.text = sg.Label + (string.IsNullOrEmpty(sg.Hint) ? "" : "   " + sg.Hint);
                 widest = Mathf.Max(widest, inputStyle.CalcSize(measure).x);
             }
-            float boxW = Mathf.Min(w, Mathf.Max(160f, widest + 32f));
+            float boxW = Mathf.Min(blockW, Mathf.Max(160f, widest + SugPad * 2f + 20f));
+
+            float wordX = textX + PrefixWidthGui(sugStart);
+            float boxX = Mathf.Clamp(wordX - SugPad, blockX, Mathf.Max(blockX, blockX + blockW - boxW));
             float top = inputY - 2f - rowH * rows;
 
             GUI.color = new Color(0f, 0f, 0f, Mathf.Clamp01(cfgOpacity.Value + 0.2f));
-            GUI.DrawTexture(new Rect(x, top, boxW, rowH * rows), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(boxX, top, boxW, rowH * rows), Texture2D.whiteTexture);
 
             for (int i = 0; i < rows; i++)
             {
@@ -587,17 +775,11 @@ namespace UniversalChat
                 if (selected)   // highlight bar behind the current choice
                 {
                     GUI.color = new Color(1f, 1f, 1f, 0.22f);
-                    GUI.DrawTexture(new Rect(x, ry, boxW, rowH), Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(boxX, ry, boxW, rowH), Texture2D.whiteTexture);
                 }
                 GUI.color = Color.white;
 
-                string label = selected
-                    ? ChatFormat.Bold(ChatFormat.Colorize(sg.Label, ChatFormat.Yellow))
-                    : ChatFormat.Colorize(sg.Label, sg.Selectable ? "#DDDDDD" : "#8A8A8A");
-                if (!string.IsNullOrEmpty(sg.Hint))
-                    label += "   " + ChatFormat.Colorize(sg.Hint, selected ? "#AAAAAA" : "#7A7A7A");
-
-                GUI.Label(new Rect(x + 6f, ry + 2f, boxW - 12f, rowH), label, menuStyle);
+                GUI.Label(new Rect(boxX + SugPad, ry + 2f, boxW - SugPad * 2f, rowH), RowMarkup(sg, selected), menuStyle);
             }
             GUI.color = Color.white;
         }

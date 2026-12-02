@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Brigadier.NET;
 using MelonLoader;
+using UnityEngine;
 
 namespace UniversalChat
 {
@@ -49,6 +50,37 @@ namespace UniversalChat
         }
 
         internal static CommandDispatcher<ChatSource>[] Trees { get { return trees.ToArray(); } }
+
+        /// <summary>Show red syntax errors in the suggestion box (wrong argument type, unknown argument, too many
+        /// arguments) when there is nothing left to suggest. Parse only: nothing is ever executed, and the line is
+        /// still sent. Default true.</summary>
+        public static bool ShowSyntaxErrors = true;
+
+        /// <summary>Also report "Unknown command" when NO tree knows the first word. Set false if your trees only
+        /// describe some of the game's commands (e.g. the server has more than you registered), so unlisted commands
+        /// are not marked wrong. Errors inside commands that ARE in a tree stay on. Default true.</summary>
+        public static bool ShowUnknownCommandErrors = true;
+
+        // ---------- fonts and icons (uGUI renderer) ----------
+
+        static int _fontRev;
+        static Font _font;
+        static object _tmpFont, _tmpSprites;
+        internal static int FontRevision { get { return _fontRev; } }
+
+        /// <summary>Font for the legacy UI Text engine: any UnityEngine.Font, e.g. one taken from the game.
+        /// null = built-in font. Ignored when the chat renders with TextMeshPro.</summary>
+        public static Font Font { get { return _font; } set { _font = value; _fontRev++; } }
+
+        /// <summary>TextMeshPro font asset (a TMP_FontAsset) to draw the chat with, e.g. the game's own.
+        /// null = TextMeshPro's default. Typed as object so an adapter without its own TMP reference can still
+        /// pass it along; anything that is not a TMP_FontAsset is ignored.</summary>
+        public static object TmpFont { get { return _tmpFont; } set { _tmpFont = value; _fontRev++; } }
+
+        /// <summary>TextMeshPro sprite asset (a TMP_SpriteAsset) that &lt;sprite=N&gt; / &lt;sprite name="x"&gt;
+        /// tags in chat lines are looked up in, e.g. the game's icon atlas. null = TextMeshPro's default.
+        /// Icons need the TextMeshPro engine: legacy Text and IMGUI cannot draw them, the tags are removed there.</summary>
+        public static object TmpSpriteAsset { get { return _tmpSprites; } set { _tmpSprites = value; _fontRev++; } }
 
         // ---------- state / hooks ----------
 

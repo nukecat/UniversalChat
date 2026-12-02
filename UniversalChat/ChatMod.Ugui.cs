@@ -20,7 +20,8 @@ namespace UniversalChat
             public GameObject Go;
             public Image Bg;
             public CanvasGroup Group;
-            public Text Text;
+            public IUiText Text;
+            public IUiText ShadowText;   // TextMeshPro only: dark copy behind the text (TMP ignores UI Shadow)
             public Line Source;
         }
 
@@ -29,24 +30,28 @@ namespace UniversalChat
             public GameObject Go;
             public RectTransform Rect;
             public Image Hi;
-            public Text Text;
+            public IUiText Text;
         }
 
         bool uguiTried, uguiReady, uVisible = true;
-        Font uFont;
+        bool uTmp;                    // true = TextMeshPro, false = legacy UI Text
+        static bool tmpActive;        // read by Safe()
+        Font uFont;                   // legacy Text only
         GameObject uRoot;
         RectTransform uCanvasRect, uPanel, uLinesRect, uInputRect, uInputTextRect, uSugBoxRect;
-        Text uInputText;
+        IUiText uInputText;
         Image uInputBg, uSugBg;
 
         readonly List<RowUi> uRows = new List<RowUi>();
         readonly List<SugRowUi> uSugRows = new List<SugRowUi>();
-        readonly List<Text> uTexts = new List<Text>();
+        readonly List<IUiText> uTexts = new List<IUiText>();
         readonly List<Line> uVis = new List<Line>();
         readonly List<float> uAlpha = new List<float>();
 
-        float uScale = -1f, uW = -1f, uOpacity = -1f;
-        int uFs = -1, sugRev, uSugRevShown = -1;
+        float uScale = -1f, uChatW = -1f, uInputW = -1f, uBlockW, uInputH, uOpacity = -1f;
+        float uOffX = -1f, uOffY = -1f, uSugBoxW, uSugPrefixW;
+        bool uRight;
+        int uFs = -1, uFontRev = -1, sugRev, uSugRevShown = -1;
         string uLastDisplay;
 
         // ------------------------------------------------------------ small helpers
@@ -83,21 +88,36 @@ namespace UniversalChat
             return f;
         }
 
-        Text NewText(string name, Transform parent, TextAnchor align, bool rich, HorizontalWrapMode wrap)
+        IUiText NewText(string name, Transform parent, UiAlign align, bool rich, bool wrap)
         {
             RectTransform rt = NewRect(name, parent);
-            Text t = rt.gameObject.AddComponent<Text>();
-            t.font = uFont;
-            t.fontSize = 16;
-            t.color = Color.white;
-            t.alignment = align;
-            t.supportRichText = rich;
-            t.horizontalOverflow = wrap;
-            t.verticalOverflow = VerticalWrapMode.Overflow;
-            t.raycastTarget = false;
-            t.text = "";
+            IUiText t;
+#if TMP
+            if (uTmp) t = TmpUiText.Create(rt.gameObject, align, rich, wrap);
+            else t = new LegacyUiText(rt.gameObject, uFont, align, rich, wrap);
+#else
+            t = new LegacyUiText(rt.gameObject, uFont, align, rich, wrap);
+#endif
             uTexts.Add(t);
             return t;
+        }
+
+        /// <summary>Decides once whether TextMeshPro can be used (compiled in, present in the game, has a font).</summary>
+        bool TryEnableTmp()
+        {
+#if TMP
+            if (string.Equals(cfgTextEngine.Value, "LEGACY", System.StringComparison.OrdinalIgnoreCase)) return false;
+            try
+            {
+                if (TmpUiText.IsAvailable()) return true;
+                LoggerInstance.Msg("TextMeshPro has no default font asset in this game, using legacy Text.");
+            }
+            catch (System.Exception ex)
+            {
+                LoggerInstance.Msg("TextMeshPro not usable (" + ex.GetType().Name + "), using legacy Text.");
+            }
+#endif
+            return false;
         }
 
         // ------------------------------------------------------------ build
@@ -108,8 +128,14 @@ namespace UniversalChat
             if (uguiTried) return false;
             uguiTried = true;
 
-            uFont = LoadFont();
-            if (uFont == null) throw new System.Exception("no built-in font found");
+            uTmp = TryEnableTmp();
+            tmpActive = uTmp;
+            if (!uTmp)
+            {
+                uFont = LoadFont();
+                if (uFont == null) throw new System.Exception("no built-in font found");
+            }
+            LoggerInstance.Msg("uGUI text engine: " + (uTmp ? "TextMeshPro" : "legacy Text"));
 
             uRoot = new GameObject("UniversalChat_UI");
             UnityEngine.Object.DontDestroyOnLoad(uRoot);
@@ -127,10 +153,11 @@ namespace UniversalChat
 
             uCanvasRect = uRoot.GetComponent<RectTransform>();
 
+            // The panel is a block as wide as the widest of messages / input, glued to the bottom-left or
+            // bottom-right corner (anchors, pivot, size and offsets are set in ApplyUguiMetrics).
+            // Everything inside is bottom-left anchored and placed with AlignX.
             uPanel = NewRect("Panel", uRoot.transform);
             BottomLeft(uPanel);
-            uPanel.anchoredPosition = new Vector2(8f, 8f);
-            uPanel.sizeDelta = Vector2.zero;
 
             // chat lines: a bottom-anchored stack that grows upward
             uLinesRect = NewRect("Lines", uPanel);
@@ -153,8 +180,8 @@ namespace UniversalChat
             uInputBg = uInputRect.gameObject.AddComponent<Image>();
             uInputBg.raycastTarget = false;
             uInputRect.gameObject.AddComponent<RectMask2D>();
-            uInputText = NewText("InputText", uInputRect, TextAnchor.MiddleLeft, false, HorizontalWrapMode.Overflow);
-            uInputTextRect = uInputText.rectTransform;
+            uInputText = NewText("InputText", uInputRect, UiAlign.MiddleLeft, false, false);
+            uInputTextRect = uInputText.Rect;
             BottomLeft(uInputTextRect);
             uInputRect.gameObject.SetActive(false);
 
@@ -171,8 +198,8 @@ namespace UniversalChat
                 so.Hi = rr.gameObject.AddComponent<Image>();
                 so.Hi.raycastTarget = false;
                 so.Hi.color = new Color(1f, 1f, 1f, 0f);
-                so.Text = NewText("Text", rr, TextAnchor.MiddleLeft, true, HorizontalWrapMode.Overflow);
-                Stretch(so.Text.rectTransform, 6f, 0f, 6f, 0f);
+                so.Text = NewText("Text", rr, UiAlign.MiddleLeft, true, false);
+                Stretch(so.Text.Rect, SugPad, 0f, SugPad, 0f);
                 rr.gameObject.SetActive(false);
                 uSugRows.Add(so);
             }
@@ -202,10 +229,23 @@ namespace UniversalChat
             lg.childForceExpandWidth = true;
             lg.childForceExpandHeight = false;
 
-            row.Text = NewText("Text", rt, TextAnchor.UpperLeft, true, HorizontalWrapMode.Wrap);
-            Shadow sh = row.Text.gameObject.AddComponent<Shadow>();   // drop shadow, ignores rich-text colours
-            sh.effectColor = new Color(0.2f, 0.2f, 0.2f, 1f);
-            sh.effectDistance = new Vector2(1f, -1f);
+            row.Text = NewText("Text", rt, UiAlign.UpperLeft, true, true);
+            if (uTmp)
+            {
+                // TextMeshPro ignores UI mesh effects, so draw a dark copy one pixel down-right behind the text.
+                // It ignores the layout group and mirrors the row padding (4,1) shifted by (+1,-1).
+                row.ShadowText = NewText("Shadow", rt, UiAlign.UpperLeft, true, true);
+                row.ShadowText.SetColor(new Color(0.2f, 0.2f, 0.2f, 1f));
+                row.ShadowText.Rect.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+                Stretch(row.ShadowText.Rect, 5f, 0f, 3f, 2f);
+                row.ShadowText.Rect.SetAsFirstSibling();
+            }
+            else
+            {
+                Shadow sh = row.Text.Rect.gameObject.AddComponent<Shadow>();   // drop shadow, ignores rich-text colours
+                sh.effectColor = new Color(0.2f, 0.2f, 0.2f, 1f);
+                sh.effectDistance = new Vector2(1f, -1f);
+            }
 
             go.SetActive(false);
             return row;
@@ -214,6 +254,7 @@ namespace UniversalChat
         void FallBackToImgui(System.Exception ex)
         {
             useUgui = false;
+            tmpActive = false;
             LoggerInstance.Error("uGUI renderer failed, falling back to IMGUI" + (ex != null ? ": " + ex : "."));
             if (uRoot != null) uRoot.SetActive(false);
         }
@@ -233,9 +274,16 @@ namespace UniversalChat
 
                 float s = Mathf.Max(0.5f, cfgScale.Value);
                 int fs = Mathf.Clamp(cfgFontSize.Value, 8, 64);
-                float chatW = Mathf.Clamp(uCanvasRect.rect.width / s * cfgWidth.Value, 320f, 960f);
-                if (s != uScale || fs != uFs || Mathf.Abs(chatW - uW) > 0.5f || cfgOpacity.Value != uOpacity)
-                    ApplyUguiMetrics(s, fs, chatW);
+                float canvasW = uCanvasRect.rect.width / s;
+                float chatW = ChatWidthFor(canvasW);
+                float inputW = InputWidthFor(canvasW);
+                bool right = SideRight;
+                float offX = Mathf.Max(0f, cfgOffsetX.Value);
+                float offY = Mathf.Max(0f, cfgOffsetY.Value);
+                if (s != uScale || fs != uFs || Mathf.Abs(chatW - uChatW) > 0.5f || Mathf.Abs(inputW - uInputW) > 0.5f ||
+                    cfgOpacity.Value != uOpacity || right != uRight || offX != uOffX || offY != uOffY)
+                    ApplyUguiMetrics(s, fs, chatW, inputW, right, offX, offY);
+                if (uFontRev != ChatAPI.FontRevision) ApplyUguiFonts();
 
                 UpdateUguiLines();
                 UpdateUguiInput();
@@ -244,25 +292,44 @@ namespace UniversalChat
             catch (System.Exception ex) { FallBackToImgui(ex); }
         }
 
-        void ApplyUguiMetrics(float s, int fs, float chatW)
+        /// <summary>Pushes the adapter's font choices (ChatAPI.Font / TmpFont / TmpSpriteAsset) to every text.</summary>
+        void ApplyUguiFonts()
         {
-            uScale = s; uFs = fs; uW = chatW; uOpacity = cfgOpacity.Value;
-            float inputH = fs + 10f;
+            uFontRev = ChatAPI.FontRevision;
+            foreach (IUiText t in uTexts) t.ApplyFonts(ChatAPI.Font, ChatAPI.TmpFont, ChatAPI.TmpSpriteAsset);
+            uLastDisplay = null;
+            uSugRevShown = -1;
+        }
 
+        void ApplyUguiMetrics(float s, int fs, float chatW, float inputW, bool right, float offX, float offY)
+        {
+            uScale = s; uFs = fs; uChatW = chatW; uInputW = inputW; uOpacity = cfgOpacity.Value;
+            uRight = right; uOffX = offX; uOffY = offY;
+            uBlockW = Mathf.Max(chatW, inputW);
+            uInputH = fs + 10f;
+
+            // panel: corner-anchored, scaled around that corner so it never drifts off-screen
+            Vector2 corner = new Vector2(right ? 1f : 0f, 0f);
+            uPanel.anchorMin = corner;
+            uPanel.anchorMax = corner;
+            uPanel.pivot = corner;
             uPanel.localScale = new Vector3(s, s, 1f);
+            uPanel.sizeDelta = new Vector2(uBlockW, 0f);
+            uPanel.anchoredPosition = new Vector2((right ? -offX : offX) * s, offY * s);
 
+            // messages and input are both flush with the chosen side, each with its own width
             uLinesRect.sizeDelta = new Vector2(chatW, 0f);
-            uLinesRect.anchoredPosition = new Vector2(0f, inputH + 4f);
+            uLinesRect.anchoredPosition = new Vector2(AlignX(uBlockW, chatW), uInputH + 4f);
 
-            uInputRect.sizeDelta = new Vector2(chatW, inputH);
-            uInputRect.anchoredPosition = Vector2.zero;
-            uInputTextRect.sizeDelta = new Vector2(4000f, inputH);
+            uInputRect.sizeDelta = new Vector2(inputW, uInputH);
+            uInputRect.anchoredPosition = new Vector2(AlignX(uBlockW, inputW), 0f);
+            uInputTextRect.sizeDelta = new Vector2(4000f, uInputH);
             uInputBg.color = new Color(0f, 0f, 0f, Mathf.Clamp01(uOpacity + 0.1f));
 
-            uSugBoxRect.anchoredPosition = new Vector2(0f, inputH + 2f);
+            // the suggestion box is positioned every frame in UpdateUguiSuggestions
             uSugBg.color = new Color(0f, 0f, 0f, Mathf.Clamp01(uOpacity + 0.2f));
 
-            foreach (Text t in uTexts) t.fontSize = fs;
+            foreach (IUiText t in uTexts) t.SetFontSize(fs);
             foreach (RowUi r in uRows) r.Bg.color = new Color(0f, 0f, 0f, uOpacity);
 
             uLastDisplay = null;
@@ -302,7 +369,8 @@ namespace UniversalChat
                 if (row.Source != uVis[vi])
                 {
                     row.Source = uVis[vi];
-                    row.Text.text = uVis[vi].Text;
+                    row.Text.SetText(uVis[vi].Text);
+                    if (row.ShadowText != null) row.ShadowText.SetText(uVis[vi].Shadow);
                 }
                 row.Group.alpha = uAlpha[vi];
             }
@@ -322,10 +390,21 @@ namespace UniversalChat
             if (display != uLastDisplay)
             {
                 uLastDisplay = display;
-                uInputText.text = display;
-                float over = uInputText.preferredWidth - (uW - 12f);       // scroll long lines
+                uInputText.SetText(display);
+                float over = uInputText.PreferredWidth - (uInputW - 12f);       // scroll long lines
                 uInputTextRect.anchoredPosition = new Vector2(4f - Mathf.Max(0f, over + 2f), 0f);
             }
+        }
+
+        /// <summary>Width of input[0..count) as it is drawn in the input bar (including the caret bar if it sits before it).
+        /// The trailing "|" keeps trailing spaces from being ignored by the text generators.</summary>
+        float PrefixWidthUi(int count)
+        {
+            count = Mathf.Clamp(count, 0, input.Length);
+            if (count == 0) return 0f;
+            string pre = input.Substring(0, count);
+            if (caret < input.Length && caret < count) pre = pre.Insert(caret, "|");   // middle-of-line caret is a real glyph
+            return uInputText.MeasureWidth(pre + "|") - uInputText.MeasureWidth("|");
         }
 
         void UpdateUguiSuggestions()
@@ -333,44 +412,49 @@ namespace UniversalChat
             bool show = ChatAPI.IsOpen && sugs.Count > 0;
             if (uSugBoxRect.gameObject.activeSelf != show) uSugBoxRect.gameObject.SetActive(show);
             if (!show) { uSugRevShown = -1; return; }
-            if (uSugRevShown == sugRev) return;
-            uSugRevShown = sugRev;
 
-            int total = sugs.Count;
-            int rows = Mathf.Min(total, MaxSugRows);
-            int start = suggestIndex < rows ? 0 : suggestIndex - rows + 1;   // keep the selection visible
-            float rowH = uFs + 4f;
-            float widest = 0f;
-
-            for (int r = 0; r < uSugRows.Count; r++)
+            if (uSugRevShown != sugRev)
             {
-                SugRowUi ro = uSugRows[r];
-                if (r >= rows)
+                uSugRevShown = sugRev;
+
+                int total = sugs.Count;
+                int rows = Mathf.Min(total, MaxSugRows);
+                int start = suggestIndex < rows ? 0 : suggestIndex - rows + 1;   // keep the selection visible
+                float rowH = uFs + 4f;
+                float widest = 0f;
+
+                for (int r = 0; r < uSugRows.Count; r++)
                 {
-                    if (ro.Go.activeSelf) ro.Go.SetActive(false);
-                    continue;
+                    SugRowUi ro = uSugRows[r];
+                    if (r >= rows)
+                    {
+                        if (ro.Go.activeSelf) ro.Go.SetActive(false);
+                        continue;
+                    }
+
+                    int idx = start + r;
+                    Sug sg = sugs[idx];
+                    bool selected = sg.Selectable && idx == suggestIndex;
+
+                    if (!ro.Go.activeSelf) ro.Go.SetActive(true);
+                    ro.Text.SetText(RowMarkup(sg, selected));
+                    ro.Hi.color = new Color(1f, 1f, 1f, selected ? 0.22f : 0f);   // highlight bar behind the choice
+                    ro.Rect.anchoredPosition = new Vector2(0f, (rows - 1 - r) * rowH);
+                    widest = Mathf.Max(widest, ro.Text.PreferredWidth);
                 }
 
-                int idx = start + r;
-                Sug sg = sugs[idx];
-                bool selected = sg.Selectable && idx == suggestIndex;
+                uSugBoxW = Mathf.Min(uBlockW, Mathf.Max(160f, widest + SugPad * 2f + 20f));
+                uSugBoxRect.sizeDelta = new Vector2(uSugBoxW, rows * rowH);
+                for (int r = 0; r < rows; r++) uSugRows[r].Rect.sizeDelta = new Vector2(uSugBoxW, rowH);
 
-                string label = selected
-                    ? ChatFormat.Bold(ChatFormat.Colorize(sg.Label, ChatFormat.Yellow))
-                    : ChatFormat.Colorize(sg.Label, sg.Selectable ? "#DDDDDD" : "#8A8A8A");
-                if (!string.IsNullOrEmpty(sg.Hint))
-                    label += "   " + ChatFormat.Colorize(sg.Hint, selected ? "#AAAAAA" : "#7A7A7A");
-
-                if (!ro.Go.activeSelf) ro.Go.SetActive(true);
-                ro.Text.text = label;
-                ro.Hi.color = new Color(1f, 1f, 1f, selected ? 0.22f : 0f);   // highlight bar behind the choice
-                ro.Rect.anchoredPosition = new Vector2(0f, (rows - 1 - r) * rowH);
-                widest = Mathf.Max(widest, ro.Text.preferredWidth);
+                uSugPrefixW = PrefixWidthUi(sugStart);
             }
 
-            float boxW = Mathf.Min(uW, Mathf.Max(160f, widest + 32f));
-            uSugBoxRect.sizeDelta = new Vector2(boxW, rows * rowH);
-            for (int r = 0; r < rows; r++) uSugRows[r].Rect.sizeDelta = new Vector2(boxW, rowH);
+            // Line the box up with the word being completed (or the offending word). Done every frame because
+            // the input text scrolls; kept inside the block so it never leaves the screen.
+            float wordX = AlignX(uBlockW, uInputW) + uInputTextRect.anchoredPosition.x + uSugPrefixW;
+            float boxX = Mathf.Clamp(wordX - SugPad, 0f, Mathf.Max(0f, uBlockW - uSugBoxW));
+            uSugBoxRect.anchoredPosition = new Vector2(boxX, uInputH + 2f);
         }
     }
 }
