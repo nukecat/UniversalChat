@@ -57,6 +57,7 @@ namespace UniversalChat
         MelonPreferences_Entry<bool> cfgRichInput;
         MelonPreferences_Entry<bool> cfgDebug;
         MelonPreferences_Entry<string> cfgRenderer;
+        MelonPreferences_Entry<string> cfgTextEngine;
         bool useUgui;
 
         GUIStyle lineStyle, shadowStyle, inputStyle, menuStyle;
@@ -81,6 +82,7 @@ namespace UniversalChat
             cfgRichInput    = cat.CreateEntry("AllowRichTextInput", false);
             cfgDebug        = cat.CreateEntry("DebugInput", false);
             cfgRenderer     = cat.CreateEntry("Renderer", "UGUI");   // "UGUI" or "IMGUI"
+            cfgTextEngine   = cat.CreateEntry("TextEngine", "AUTO"); // uGUI only: "AUTO" (TextMeshPro if usable) or "LEGACY"
 
             ChatAPI.LocalName = cfgName.Value;
             useUgui = string.Equals(cfgRenderer.Value, "UGUI", StringComparison.OrdinalIgnoreCase);
@@ -422,10 +424,13 @@ namespace UniversalChat
             sugRev++;
         }
 
-        /// <summary>Makes text safe for Unity rich text: "&lt;x&gt;" would otherwise be parsed as a tag.</summary>
+        /// <summary>Makes text safe for rich text: "&lt;x&gt;" would otherwise be parsed as a tag.
+        /// TextMeshPro has &lt;noparse&gt;; legacy Text / IMGUI get look-alike glyphs instead.</summary>
         static string Safe(string text)
         {
-            return string.IsNullOrEmpty(text) ? text : text.Replace('<', '\u2039').Replace('>', '\u203A');
+            if (string.IsNullOrEmpty(text)) return text;
+            if (tmpActive) return "<noparse>" + text + "</noparse>";
+            return text.Replace('<', '\u2039').Replace('>', '\u203A');
         }
 
         void RefreshSuggestions()

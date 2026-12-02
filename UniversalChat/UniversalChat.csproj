@@ -48,6 +48,24 @@
     <Reference Include="libs\*.dll" Private="false" />
   </ItemGroup>
 
+  <!-- Optional TextMeshPro backend. The DLL is different per runtime, so each target has its own folder:
+         net472  (Mono)   -> libs\mono\    : the game's Unity.TextMeshPro.dll          (namespace TMPro)
+         net6.0  (IL2CPP) -> libs\il2cpp\  : the DLL MelonLoader generated for the game (namespace Il2CppTMPro)
+       If the folder has a *TextMeshPro*.dll the build defines TMP and references every DLL in that folder
+       (so you can also drop Il2CppInterop.Runtime.dll / Il2Cppmscorlib.dll there if the compiler asks for them).
+       Without it the mod builds and uses legacy UI Text only. -->
+  <PropertyGroup>
+    <TmpDir Condition="'$(TargetFramework)' == 'net472'">$(MSBuildProjectDirectory)\libs\mono</TmpDir>
+    <TmpDir Condition="'$(TargetFramework)' == 'net6.0'">$(MSBuildProjectDirectory)\libs\il2cpp</TmpDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TmpDir)' != '' And Exists('$(TmpDir)') And $([System.IO.Directory]::GetFiles('$(TmpDir)', '*TextMeshPro*.dll').Length) &gt; 0">
+    <TmpEnabled>true</TmpEnabled>
+    <DefineConstants>$(DefineConstants);TMP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TmpEnabled)' == 'true'">
+    <Reference Include="$(TmpDir)\*.dll" Private="false" />
+  </ItemGroup>
+
   <Target Name="CheckUnityUI" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(MSBuildProjectDirectory)\libs\UnityEngine.UI.dll')">
     <Error Text="Missing libs/UnityEngine.UI.dll. See README 'Build' section for where to get it." />
   </Target>
