@@ -42,6 +42,7 @@ See `ExampleAdapter/ChatAdapter.cs`. Reference `UniversalChat.dll`, then:
 | use several trees (local + server, swappable) | `ChatAPI.AddTree(tree)` / `ChatAPI.RemoveTree(tree)` |
 | where command text starts | `ChatAPI.CommandPrefix = "/"` (default, suggestions only) |
 | change line layout        | `ChatAPI.MessageFormat = "<color=#AAAAAA>{0}:</color> {1}"` |
+| turn syntax errors off / stop "Unknown command" | `ChatAPI.ShowSyntaxErrors = false` / `ChatAPI.ShowUnknownCommandErrors = false` |
 
 `ChatSource` (`c.Source.Reply(richText)`, `c.Source.Error(text)`) is a handy source type if you execute
 Brigadier commands yourself.
@@ -54,13 +55,43 @@ only for suggestions, so nothing in them needs `Executes` and a wrong or missing
 Suggestions start after `CommandPrefix` (default `/`) and merge all trees into one list: commands, the branches that
 can follow (`tp  <x> <y>`), and argument placeholders. `Up`/`Down` move the highlighted entry, `Tab` accepts it and the
 box then shows the next level. Without suggestions, `Up`/`Down` browse your input history. Earlier trees win on name
-clashes.
+clashes. The box lines up with the word being completed (it moves along as you type or the input scrolls) and stays
+inside the chat.
+
+**Syntax errors.** The same box shows one red error instead of suggestions when there is nothing left to suggest
+(suggestions always win, the two are never shown together). Like Minecraft, it only parses, never runs anything, and
+the line is still sent:
+
+| Input (tree has `tp <x> <y>`) | Box |
+|---|---|
+| `/tp a`      | `Expected float` (the parser's own message), at `a` |
+| `/tp 1 2 3`  | `Unexpected argument '3'` |
+| `/gamemode xyz` (only literals allowed) | `Unknown argument 'xyz'` |
+| `/foo`       | `Unknown command 'foo'` |
+
+A line is only an error if **no** tree accepts it. An unfinished command (`/tp 1`) is not an error: the grey hint row
+(`<y>`) already says what comes next. If your trees describe only some of the game's commands, set
+`ChatAPI.ShowUnknownCommandErrors = false` so the others are not flagged; mistakes inside commands that *are* in a
+tree are still reported. `ShowSyntaxErrors = false` (or the config entry) turns it all off.
 
 With no adapter at all, typed messages are simply echoed locally.
 
 ## Config (`UserData/MelonPreferences.cfg`, category `UniversalChat`)
-OpenKey, PlayerName, FontSize, Scale, WidthPercent, BackgroundOpacity, FadeDelaySeconds,
-VisibleLinesClosed/Open, MaxHistory, UnlockCursorWhileOpen, AllowRichTextInput, Renderer (`UGUI` default, or `IMGUI`), TextEngine (`AUTO` default or `LEGACY`), DebugInput (logs every key event to the console).
+OpenKey, PlayerName, FontSize, Scale, BackgroundOpacity, FadeDelaySeconds,
+VisibleLinesClosed/Open, MaxHistory, UnlockCursorWhileOpen, AllowRichTextInput, ShowSyntaxErrors,
+Renderer (`UGUI` default, or `IMGUI`), TextEngine (`AUTO` default or `LEGACY`), DebugInput (logs every key event to the console).
+
+Placement (everything is measured in chat pixels, so it follows `Scale`):
+
+| Entry | Default | Meaning |
+|---|---|---|
+| `WidthPercent` | `0.4` | width of the message list, fraction of the screen (clamped to 320-960) |
+| `InputWidthPercent` | `0` | width of the input bar, same units; `0` = same as `WidthPercent` |
+| `Side` | `LEFT` | `LEFT` or `RIGHT`: which screen edge messages, input and suggestions stick to |
+| `OffsetX` | `8` | gap to that edge |
+| `OffsetY` | `8` | gap to the bottom of the screen (how high the whole chat stands) |
+
+When the input is wider or narrower than the messages, both are flush with the chosen side.
 
 Player-typed rich text is stripped by default (so nobody can spam giant `<size>` text);
 set `AllowRichTextInput = true` to allow it.

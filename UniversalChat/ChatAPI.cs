@@ -51,6 +51,16 @@ namespace UniversalChat
 
         internal static CommandDispatcher<ChatSource>[] Trees { get { return trees.ToArray(); } }
 
+        /// <summary>Show red syntax errors in the suggestion box (wrong argument type, unknown argument, too many
+        /// arguments) when there is nothing left to suggest. Parse only: nothing is ever executed, and the line is
+        /// still sent. Default true.</summary>
+        public static bool ShowSyntaxErrors = true;
+
+        /// <summary>Also report "Unknown command" when NO tree knows the first word. Set false if your trees only
+        /// describe some of the game's commands (e.g. the server has more than you registered), so unlisted commands
+        /// are not marked wrong. Errors inside commands that ARE in a tree stay on. Default true.</summary>
+        public static bool ShowUnknownCommandErrors = true;
+
         // ---------- fonts and icons (uGUI renderer) ----------
 
         static int _fontRev;

@@ -19,6 +19,9 @@ namespace UniversalChat
     {
         RectTransform Rect { get; }
         float PreferredWidth { get; }
+
+        /// <summary>Width the given text would take with this component's font and size (no wrapping).</summary>
+        float MeasureWidth(string text);
         void SetText(string text);
         void SetFontSize(int size);
         void SetColor(Color color);
@@ -49,6 +52,13 @@ namespace UniversalChat
 
         public RectTransform Rect { get { return t.rectTransform; } }
         public float PreferredWidth { get { return t.preferredWidth; } }
+
+        public float MeasureWidth(string text)
+        {
+            // same computation Text.preferredWidth does, for an arbitrary string
+            return t.cachedTextGeneratorForLayout.GetPreferredWidth(text, t.GetGenerationSettings(Vector2.zero)) / t.pixelsPerUnit;
+        }
+
         public void SetText(string text) { t.text = text; }
         public void SetFontSize(int size) { t.fontSize = size; }
         public void SetColor(Color color) { t.color = color; }
@@ -94,6 +104,7 @@ namespace UniversalChat
 
         public RectTransform Rect { get { return t.rectTransform; } }
         public float PreferredWidth { get { return t.preferredWidth; } }
+        public float MeasureWidth(string text) { return t.GetPreferredValues(text).x; }
         public void SetText(string text) { t.text = text; }
         public void SetFontSize(int size) { t.fontSize = size; }
         public void SetColor(Color color) { t.color = color; }

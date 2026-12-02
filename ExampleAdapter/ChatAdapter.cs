@@ -63,6 +63,10 @@ namespace ChatAdapterExample
             // ChatAPI.Print("<sprite name=\"coin\"> picked up 5 coins");   // icons are just tags in the text
             // Legacy Text engine instead: ChatAPI.Font = someUnityFont;  (no icons there)
 
+            // optional: these trees only describe SOME commands, so don't mark the others as "Unknown command".
+            // (errors inside kick / heal / tp, e.g. "/tp abc", are still shown)
+            // ChatAPI.ShowUnknownCommandErrors = false;
+
             // optional: where command text starts (suggestions only), default "/"
             // ChatAPI.CommandPrefix = "/";
 
