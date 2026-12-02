@@ -4,12 +4,12 @@
     Builds WITHOUT a game install. Compile-time references come from NuGet, or from
     the optional ./libs folder (drop any DLL there and it wins over NuGet).
 
-      Mono game   -> dotnet build                      (net472)
-      IL2CPP game -> dotnet build -p:TargetFramework=net6.0
+      Mono game   -> dotnet build -f net472
+      IL2CPP game -> dotnet build -f net6.0
   -->
 
   <PropertyGroup>
-    <TargetFramework>net472</TargetFramework>
+    <TargetFrameworks>net472;net6.0</TargetFrameworks>   <!-- net472 = Mono, net6.0 = IL2CPP -->
     <LangVersion>latest</LangVersion>
     <AssemblyName>UniversalChat</AssemblyName>
     <RootNamespace>UniversalChat</RootNamespace>

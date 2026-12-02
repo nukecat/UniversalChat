@@ -4,7 +4,7 @@ using Brigadier.NET.Tree;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(UniversalChat.ChatMod), "UniversalChat", "1.0.0", "YourName")]
+[assembly: MelonInfo(typeof(UniversalChat.ChatMod), "UniversalChat", "1.0.0", "nukcat")]
 // No [assembly: MelonGame] on purpose -> loads in any game.
 
 namespace UniversalChat
