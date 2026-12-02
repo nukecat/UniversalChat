@@ -85,7 +85,7 @@ Placement (everything is measured in chat pixels, so it follows `Scale`):
 
 | Entry | Default | Meaning |
 |---|---|---|
-| `WidthPercent` | `0.4` | width of the message list, fraction of the screen (clamped to 320-960) |
+| `WidthPercent` | `0.4` | width of the message list, fraction of the screen (min 160 px, max: whatever fits on screen) |
 | `InputWidthPercent` | `0` | width of the input bar, same units; `0` = same as `WidthPercent` |
 | `Side` | `LEFT` | `LEFT` or `RIGHT`: which screen edge messages, input and suggestions stick to |
 | `OffsetX` | `8` | gap to that edge |

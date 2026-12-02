@@ -350,13 +350,20 @@ namespace UniversalChat
         bool SideRight { get { return string.Equals(cfgSide.Value, "RIGHT", StringComparison.OrdinalIgnoreCase); } }
 
         /// <summary>Width of the message list for a screen (or canvas) of the given width.</summary>
-        float ChatWidthFor(float screenW) { return Mathf.Clamp(screenW * cfgWidth.Value, 320f, 960f); }
+        float ChatWidthFor(float screenW) { return ClampWidth(screenW * cfgWidth.Value, screenW); }
+
+        /// <summary>Min 160, max = what fits between the side offset and the other screen edge (no fixed pixel cap).</summary>
+        float ClampWidth(float w, float screenW)
+        {
+            float max = Mathf.Max(160f, screenW - Mathf.Max(0f, cfgOffsetX.Value));
+            return Mathf.Clamp(w, 160f, max);
+        }
 
         /// <summary>Width of the input bar. InputWidthPercent = 0 means "same as the message list".</summary>
         float InputWidthFor(float screenW)
         {
             float pct = cfgInputWidth.Value > 0f ? cfgInputWidth.Value : cfgWidth.Value;
-            return Mathf.Clamp(screenW * pct, 320f, 960f);
+            return ClampWidth(screenW * pct, screenW);
         }
 
         /// <summary>X of a child of the given width inside a block of width blockW: flush with the chosen side.</summary>
