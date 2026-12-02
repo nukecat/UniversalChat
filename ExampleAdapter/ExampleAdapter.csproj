@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>   <!-- net6.0 for IL2CPP -->
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>MyGame.ChatAdapter</AssemblyName>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UnityPackageVersion>2019.4.*</UnityPackageVersion>
+    <MelonLoaderVersion>0.6.*</MelonLoaderVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" Condition="'$(TargetFramework)' == 'net472'" />
+    <PackageReference Include="LavaGang.MelonLoader" Version="$(MelonLoaderVersion)" ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="UnityEngine.Modules" Version="$(UnityPackageVersion)" ExcludeAssets="runtime" PrivateAssets="all" />
+    <!-- compile only; the DLL is shipped in UserLibs by UniversalChat -->
+    <PackageReference Include="Brigadier.NET" Version="1.2.13" ExcludeAssets="runtime" />
+
+    <!-- built from source, no DLL path needed -->
+    <ProjectReference Include="..\UniversalChat\UniversalChat.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <!-- The game's own Assembly-CSharp.dll is the one thing that can't come from NuGet.
+       Copy it (and any other game DLL you patch) into ./libs once. -->
+  <ItemGroup>
+    <Reference Include="libs\*.dll" Private="false" />
+  </ItemGroup>
+
+</Project>

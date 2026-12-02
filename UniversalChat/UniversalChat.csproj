@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Builds WITHOUT a game install. Compile-time references come from NuGet, or from
+    the optional ./libs folder (drop any DLL there and it wins over NuGet).
+
+      Mono game   -> dotnet build                      (net472)
+      IL2CPP game -> dotnet build -p:TargetFramework=net6.0
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>UniversalChat</AssemblyName>
+    <RootNamespace>UniversalChat</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+
+    <!-- Compile against an old Unity API; it loads fine on newer runtimes. -->
+    <UnityPackageVersion>2019.4.*</UnityPackageVersion>
+    <MelonLoaderVersion>0.6.*</MelonLoaderVersion>
+
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net6.0'">
+    <DefineConstants>$(DefineConstants);IL2CPP</DefineConstants>
+  </PropertyGroup>
+
+  <!-- ===== NuGet references (compile-only: never copied next to the mod) ===== -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" Condition="'$(TargetFramework)' == 'net472'" />
+
+    <!-- MelonLoader.dll + 0Harmony.dll (lib/net35 and lib/net6.0) -->
+    <PackageReference Include="LavaGang.MelonLoader" Version="$(MelonLoaderVersion)" ExcludeAssets="runtime" PrivateAssets="all" />
+
+    <!-- All UnityEngine.*Module.dll (Core, IMGUI, TextRendering, UI, InputLegacy, ...) -->
+    <PackageReference Include="UnityEngine.Modules" Version="$(UnityPackageVersion)" ExcludeAssets="runtime" PrivateAssets="all" />
+
+    <!-- The only runtime dependency: goes into UserLibs -->
+    <PackageReference Include="Brigadier.NET" Version="1.2.13" />
+  </ItemGroup>
+
+  <!-- ===== ./libs: every DLL dropped here is referenced (compile-only) and wins over NuGet on name clashes.
+       UnityEngine.UI.dll (legacy uGUI Text/Image) is NOT in UnityEngine.Modules, so it must be placed here.
+       See README 'Build' for where to get it. -->
+  <ItemGroup>
+    <Reference Include="libs\*.dll" Private="false" />
+  </ItemGroup>
+
+  <Target Name="CheckUnityUI" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(MSBuildProjectDirectory)\libs\UnityEngine.UI.dll')">
+    <Error Text="Missing libs/UnityEngine.UI.dll. See README 'Build' section for where to get it." />
+  </Target>
+
+</Project>
