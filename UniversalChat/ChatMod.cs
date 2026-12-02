@@ -38,6 +38,7 @@ namespace UniversalChat
         readonly List<Sug> sugs = new List<Sug>();   // selectable entries first, then hint rows
         int selectableCount;
         int suggestIndex = -1;
+        int suggestionStart = 0;
         string lastInput;
         int lastCaret = -1;
         int caret;
@@ -442,6 +443,7 @@ namespace UniversalChat
 
             string cmd = input.Substring(plen);
             int cursor = Mathf.Clamp(caret - plen, 0, cmd.Length);
+            suggestionStart = plen;
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var seenHints = new HashSet<string>();
@@ -473,6 +475,7 @@ namespace UniversalChat
                 var ctx = parse.Context.FindSuggestionContext(cursor);
 
                 int start = Mathf.Clamp(ctx.StartPos, 0, cursor);
+                suggestionStart = plen + start;
                 string partial = cmd.Substring(start, cursor - start);
                 string head = cmd.Substring(0, start);
                 string tail = cmd.Substring(cursor);
@@ -574,8 +577,22 @@ namespace UniversalChat
             float boxW = Mathf.Min(w, Mathf.Max(160f, widest + 32f));
             float top = inputY - 2f - rowH * rows;
 
+            float prefixWidth = inputStyle.CalcSize(
+                new GUIContent(input.Substring(0, Mathf.Clamp(suggestionStart, 0, input.Length)))
+            ).x;
+
+            float caretX = inputStyle.CalcSize(
+                new GUIContent(input.Substring(0, Mathf.Clamp(caret, 0, input.Length)))
+            ).x;
+
+            float offset = Mathf.Max(0f, caretX - (w - 20f));
+
+            float boxX = x + 4f + prefixWidth - offset;
+
+            boxW = Mathf.Clamp(widest + 32f, 80f, Mathf.Max(80f, x + w - boxX));
+
             GUI.color = new Color(0f, 0f, 0f, Mathf.Clamp01(cfgOpacity.Value + 0.2f));
-            GUI.DrawTexture(new Rect(x, top, boxW, rowH * rows), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(boxX, top, boxW, rowH * rows), Texture2D.whiteTexture);
 
             for (int i = 0; i < rows; i++)
             {
@@ -587,7 +604,7 @@ namespace UniversalChat
                 if (selected)   // highlight bar behind the current choice
                 {
                     GUI.color = new Color(1f, 1f, 1f, 0.22f);
-                    GUI.DrawTexture(new Rect(x, ry, boxW, rowH), Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(boxX, ry, boxW, rowH), Texture2D.whiteTexture);
                 }
                 GUI.color = Color.white;
 
@@ -597,7 +614,7 @@ namespace UniversalChat
                 if (!string.IsNullOrEmpty(sg.Hint))
                     label += "   " + ChatFormat.Colorize(sg.Hint, selected ? "#AAAAAA" : "#7A7A7A");
 
-                GUI.Label(new Rect(x + 6f, ry + 2f, boxW - 12f, rowH), label, menuStyle);
+                GUI.Label(new Rect(boxX + 6f, ry + 2f, boxW - 12f, rowH), label, menuStyle);
             }
             GUI.color = Color.white;
         }
