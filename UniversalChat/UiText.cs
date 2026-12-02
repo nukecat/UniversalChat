@@ -22,14 +22,19 @@ namespace UniversalChat
         void SetText(string text);
         void SetFontSize(int size);
         void SetColor(Color color);
+
+        /// <summary>Applies the adapter's font choices; each engine uses the one that is meant for it.</summary>
+        void ApplyFonts(Font legacy, object tmpFont, object tmpSprites);
     }
 
     sealed class LegacyUiText : IUiText
     {
         readonly Text t;
+        readonly Font defaultFont;
 
         public LegacyUiText(GameObject go, Font font, UiAlign align, bool rich, bool wrap)
         {
+            defaultFont = font;
             t = go.AddComponent<Text>();
             t.font = font;
             t.fontSize = 16;
@@ -47,6 +52,7 @@ namespace UniversalChat
         public void SetText(string text) { t.text = text; }
         public void SetFontSize(int size) { t.fontSize = size; }
         public void SetColor(Color color) { t.color = color; }
+        public void ApplyFonts(Font legacy, object tmpFont, object tmpSprites) { t.font = legacy != null ? legacy : defaultFont; }
     }
 
 #if TMP
@@ -56,10 +62,12 @@ namespace UniversalChat
     sealed class TmpUiText : IUiText
     {
         readonly TextMeshProUGUI t;
+        readonly TMP_FontAsset defaultFont;
 
         TmpUiText(GameObject go, UiAlign align, bool rich, bool wrap)
         {
             t = go.AddComponent<TextMeshProUGUI>();
+            defaultFont = t.font;
             t.richText = rich;
             t.raycastTarget = false;
             t.color = Color.white;
@@ -89,6 +97,15 @@ namespace UniversalChat
         public void SetText(string text) { t.text = text; }
         public void SetFontSize(int size) { t.fontSize = size; }
         public void SetColor(Color color) { t.color = color; }
+
+        public void ApplyFonts(Font legacy, object tmpFont, object tmpSprites)
+        {
+            TMP_FontAsset fa = tmpFont as TMP_FontAsset;
+            if (fa != null) t.font = fa;
+            else if (defaultFont != null) t.font = defaultFont;
+
+            t.spriteAsset = tmpSprites as TMP_SpriteAsset;   // null = TextMeshPro's default sprite asset
+        }
     }
 #endif
 }

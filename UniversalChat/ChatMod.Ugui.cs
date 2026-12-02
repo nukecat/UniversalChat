@@ -49,7 +49,7 @@ namespace UniversalChat
         readonly List<float> uAlpha = new List<float>();
 
         float uScale = -1f, uW = -1f, uOpacity = -1f;
-        int uFs = -1, sugRev, uSugRevShown = -1;
+        int uFs = -1, uFontRev = -1, sugRev, uSugRevShown = -1;
         string uLastDisplay;
 
         // ------------------------------------------------------------ small helpers
@@ -274,12 +274,22 @@ namespace UniversalChat
                 float chatW = Mathf.Clamp(uCanvasRect.rect.width / s * cfgWidth.Value, 320f, 960f);
                 if (s != uScale || fs != uFs || Mathf.Abs(chatW - uW) > 0.5f || cfgOpacity.Value != uOpacity)
                     ApplyUguiMetrics(s, fs, chatW);
+                if (uFontRev != ChatAPI.FontRevision) ApplyUguiFonts();
 
                 UpdateUguiLines();
                 UpdateUguiInput();
                 UpdateUguiSuggestions();
             }
             catch (System.Exception ex) { FallBackToImgui(ex); }
+        }
+
+        /// <summary>Pushes the adapter's font choices (ChatAPI.Font / TmpFont / TmpSpriteAsset) to every text.</summary>
+        void ApplyUguiFonts()
+        {
+            uFontRev = ChatAPI.FontRevision;
+            foreach (IUiText t in uTexts) t.ApplyFonts(ChatAPI.Font, ChatAPI.TmpFont, ChatAPI.TmpSpriteAsset);
+            uLastDisplay = null;
+            uSugRevShown = -1;
         }
 
         void ApplyUguiMetrics(float s, int fs, float chatW)

@@ -125,10 +125,11 @@ namespace UniversalChat
 
         void AddLine(string text)
         {
+            if (!tmpActive) text = ChatFormat.StripSprites(text);   // only TextMeshPro can draw <sprite> tags
             lines.Add(new Line
             {
                 Text = text,
-                Shadow = ChatFormat.StripColors(text),
+                Shadow = ChatFormat.ForShadow(text),
                 Time = Time.unscaledTime
             });
             int max = Mathf.Max(20, cfgMaxHistory.Value);

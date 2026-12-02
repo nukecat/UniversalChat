@@ -54,6 +54,15 @@ namespace ChatAdapterExample
                         }))));
             ChatAPI.AddTree(local);
 
+            // optional: fonts and icons from the GAME's own assets (TextMeshPro engine, see README "Fonts and icons").
+            // Grab them however the game exposes them, e.g. from one of its existing TMP texts or by name:
+            //   foreach (var f in Resources.FindObjectsOfTypeAll<TMP_FontAsset>())   MelonLogger.Msg("font: " + f.name);
+            //   foreach (var a in Resources.FindObjectsOfTypeAll<TMP_SpriteAsset>()) MelonLogger.Msg("icons: " + a.name);
+            // ChatAPI.TmpFont        = theGameFontAsset;     // TMP_FontAsset, null = default
+            // ChatAPI.TmpSpriteAsset = theGameIconAsset;     // TMP_SpriteAsset, null = default
+            // ChatAPI.Print("<sprite name=\"coin\"> picked up 5 coins");   // icons are just tags in the text
+            // Legacy Text engine instead: ChatAPI.Font = someUnityFont;  (no icons there)
+
             // optional: where command text starts (suggestions only), default "/"
             // ChatAPI.CommandPrefix = "/";
 

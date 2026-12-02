@@ -32,5 +32,24 @@ namespace UniversalChat
 
         /// <summary>Removes only color tags (used for the drop shadow).</summary>
         public static string StripColors(string text) { return string.IsNullOrEmpty(text) ? text : ColorTag.Replace(text, ""); }
+
+        static readonly Regex SpriteTag  = new Regex(@"<sprite\b[^>]*>", RegexOptions.IgnoreCase);
+        static readonly Regex SpriteAttr = new Regex(@"\s+(color|tint)=[^\s>]+", RegexOptions.IgnoreCase);
+
+        /// <summary>Removes TextMeshPro &lt;sprite&gt; tags (only the TextMeshPro engine can draw them).</summary>
+        public static string StripSprites(string text) { return string.IsNullOrEmpty(text) ? text : SpriteTag.Replace(text, ""); }
+
+        /// <summary>Text for the drop-shadow copy: colours removed, sprites kept but fully transparent so the
+        /// shadow still lines up with the real text without drawing a second icon.</summary>
+        public static string ForShadow(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            text = StripColors(text);
+            return SpriteTag.Replace(text, m =>
+            {
+                string tag = SpriteAttr.Replace(m.Value, "");
+                return tag.Substring(0, tag.Length - 1) + " color=#00000000>";
+            });
+        }
     }
 }

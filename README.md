@@ -13,9 +13,18 @@ Brigadier.NET) plus an optional `libs/` folder.
    - from any Unity game's `<Game>_Data/Managed/` folder (it is the same file; version does not matter much),
    - from a Unity Editor install: `Editor/Data/UnityExtensions/Unity/GUISystem/UnityEngine.UI.dll` (2018 and older),
    - from any Unity project you have built: `Library/ScriptAssemblies/UnityEngine.UI.dll`.
-2. `dotnet build -c Release` for a Mono game (`net472`), or `dotnet build -c Release -p:TargetFramework=net6.0`
+2. *(Optional, TextMeshPro)* The TMP DLL differs per runtime, so each has its own folder (create it):
+   - **Mono** (`net472`): `UniversalChat/libs/mono/` <- the game's `<Game>_Data/Managed/Unity.TextMeshPro.dll`.
+   - **IL2CPP** (`net6.0`): `UniversalChat/libs/il2cpp/` <- the DLL MelonLoader generated, found in
+     `<Game>/MelonLoader/Il2CppAssemblies/` (the file name contains `TextMeshPro`; its namespace is `Il2CppTMPro`).
+     If the compiler complains about missing base types, copy `Il2CppInterop.Runtime.dll`
+     (`<Game>/MelonLoader/net6/`) and `Il2Cppmscorlib.dll` (`Il2CppAssemblies/`) into the same folder.
+
+   When a `*TextMeshPro*.dll` is found for the target, the build defines `TMP` and the chat can render with
+   TextMeshPro; otherwise it uses legacy Text. Do not put these DLLs directly in `libs/`.
+3. `dotnet build -c Release` for a Mono game (`net472`), or `dotnet build -c Release -p:TargetFramework=net6.0`
    for an IL2CPP game.
-3. Drop `UniversalChat.dll` into `<Game>/Mods` and `Brigadier.NET.dll` (from the build output) into `<Game>/UserLibs`.
+4. Drop `UniversalChat.dll` into `<Game>/Mods` and `Brigadier.NET.dll` (from the build output) into `<Game>/UserLibs`.
 
 Adapters: put the game's `Assembly-CSharp.dll` into `ExampleAdapter/libs/`; everything else is resolved automatically
 (UniversalChat is a project reference, so no DLL path to set).
@@ -51,7 +60,34 @@ With no adapter at all, typed messages are simply echoed locally.
 
 ## Config (`UserData/MelonPreferences.cfg`, category `UniversalChat`)
 OpenKey, PlayerName, FontSize, Scale, WidthPercent, BackgroundOpacity, FadeDelaySeconds,
-VisibleLinesClosed/Open, MaxHistory, UnlockCursorWhileOpen, AllowRichTextInput, DebugInput (logs every key event to the console).
+VisibleLinesClosed/Open, MaxHistory, UnlockCursorWhileOpen, AllowRichTextInput, Renderer (`UGUI` default, or `IMGUI`), TextEngine (`AUTO` default or `LEGACY`), DebugInput (logs every key event to the console).
 
 Player-typed rich text is stripped by default (so nobody can spam giant `<size>` text);
 set `AllowRichTextInput = true` to allow it.
+
+## Renderers and text engines
+- **UGUI (default):** screen-space canvas with per-line backgrounds, shadows and wrapping. Typing still comes from
+  IMGUI key events. Text is rendered with **TextMeshPro** when the build has TMP support, the game ships TMP with a
+  default font asset, and `TextEngine = AUTO`; otherwise with legacy `UnityEngine.UI.Text`. The log says which one
+  was picked (`uGUI text engine: ...`). TextMeshPro has no UI `Shadow`, so each line gets a dark offset copy instead.
+- **IMGUI:** the original renderer, used automatically if uGUI fails to initialise.
+- Both rich text dialects accept `<b>`, `<i>`, `<color=#RRGGBB>`, `<size=N>`. TextMeshPro additionally understands
+  its own tags (`<sprite=..>`, `<mark>`, ...) in lines you print from an adapter.
+
+## Fonts and icons
+The adapter chooses what the chat is drawn with, normally the **game's own** assets, through `ChatAPI`:
+
+| Property | Type | Used by |
+|---|---|---|
+| `ChatAPI.TmpFont` | a `TMP_FontAsset` (as `object`) | TextMeshPro engine; `null` = TMP default |
+| `ChatAPI.TmpSpriteAsset` | a `TMP_SpriteAsset` (as `object`) | TextMeshPro engine; where `<sprite>` tags are looked up |
+| `ChatAPI.Font` | a `UnityEngine.Font` | legacy Text engine; `null` = built-in |
+
+They can be changed at any time (for example after a scene loads) and apply to everything already on screen.
+`TmpFont`/`TmpSpriteAsset` are typed `object` so an adapter does not need its own TextMeshPro reference to hand them over;
+anything that is not the right type is ignored. The IMGUI fallback ignores all three.
+
+**Icons** are TextMeshPro sprite tags inside the text: `ChatAPI.Print("<sprite name=\"coin\"> 5 coins")` or
+`<sprite=3>`, looked up in `TmpSpriteAsset` (or TMP's default sprite asset). The drop shadow keeps the icon's space but
+draws it fully transparent, so there is no doubled icon. With legacy Text or IMGUI the tags are removed instead of
+showing up as raw text.
