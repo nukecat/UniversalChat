@@ -90,6 +90,7 @@ Placement (everything is measured in chat pixels, so it follows `Scale`):
 | `Side` | `LEFT` | `LEFT` or `RIGHT`: which screen edge messages, input and suggestions stick to |
 | `OffsetX` | `8` | gap to that edge |
 | `OffsetY` | `8` | gap to the bottom of the screen (how high the whole chat stands) |
+| `Padding` | `0` | extra space on every border: added to both offsets, and the chat also stays this far from the opposite edge |
 
 When the input is wider or narrower than the messages, both are flush with the chosen side.
 

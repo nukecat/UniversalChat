@@ -278,8 +278,8 @@ namespace UniversalChat
                 float chatW = ChatWidthFor(canvasW);
                 float inputW = InputWidthFor(canvasW);
                 bool right = SideRight;
-                float offX = Mathf.Max(0f, cfgOffsetX.Value);
-                float offY = Mathf.Max(0f, cfgOffsetY.Value);
+                float offX = GapX;
+                float offY = GapY;
                 if (s != uScale || fs != uFs || Mathf.Abs(chatW - uChatW) > 0.5f || Mathf.Abs(inputW - uInputW) > 0.5f ||
                     cfgOpacity.Value != uOpacity || right != uRight || offX != uOffX || offY != uOffY)
                     ApplyUguiMetrics(s, fs, chatW, inputW, right, offX, offY);

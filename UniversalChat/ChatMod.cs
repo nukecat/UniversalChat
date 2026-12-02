@@ -57,6 +57,7 @@ namespace UniversalChat
         MelonPreferences_Entry<string> cfgSide;
         MelonPreferences_Entry<float> cfgOffsetX;
         MelonPreferences_Entry<float> cfgOffsetY;
+        MelonPreferences_Entry<float> cfgPadding;
         MelonPreferences_Entry<bool> cfgErrors;
         MelonPreferences_Entry<float> cfgOpacity;
         MelonPreferences_Entry<float> cfgFadeDelay;
@@ -87,6 +88,7 @@ namespace UniversalChat
             cfgSide         = cat.CreateEntry("Side", "LEFT", description: "LEFT or RIGHT: the screen edge the chat (messages, input and suggestions) sticks to.");
             cfgOffsetX      = cat.CreateEntry("OffsetX", 8f, description: "Gap between the chosen screen edge and the chat, in chat pixels.");
             cfgOffsetY      = cat.CreateEntry("OffsetY", 8f, description: "Gap between the bottom of the screen and the chat, in chat pixels.");
+            cfgPadding      = cat.CreateEntry("Padding", 0f, description: "Extra space kept free on every screen border, in chat pixels. Added on top of OffsetX/OffsetY, and also keeps the chat off the opposite edge.");
             cfgErrors       = cat.CreateEntry("ShowSyntaxErrors", true, description: "Show red command errors (wrong argument type, unknown command, too many arguments) when there are no suggestions.");
             cfgOpacity      = cat.CreateEntry("BackgroundOpacity", 0.5f);
             cfgFadeDelay    = cat.CreateEntry("FadeDelaySeconds", 8f);
@@ -352,10 +354,16 @@ namespace UniversalChat
         /// <summary>Width of the message list for a screen (or canvas) of the given width.</summary>
         float ChatWidthFor(float screenW) { return ClampWidth(screenW * cfgWidth.Value, screenW); }
 
-        /// <summary>Min 160, max = what fits between the side offset and the other screen edge (no fixed pixel cap).</summary>
+        float Pad { get { return Mathf.Max(0f, cfgPadding.Value); } }
+
+        /// <summary>Total gap to the chosen side edge / to the bottom edge: offset + padding.</summary>
+        float GapX { get { return Mathf.Max(0f, cfgOffsetX.Value) + Pad; } }
+        float GapY { get { return Mathf.Max(0f, cfgOffsetY.Value) + Pad; } }
+
+        /// <summary>Min 160, max = what fits between the side gap and the far edge (which keeps its padding too).</summary>
         float ClampWidth(float w, float screenW)
         {
-            float max = Mathf.Max(160f, screenW - Mathf.Max(0f, cfgOffsetX.Value));
+            float max = Mathf.Max(160f, screenW - GapX - Pad);
             return Mathf.Clamp(w, 160f, max);
         }
 
@@ -391,8 +399,8 @@ namespace UniversalChat
             float chatW = ChatWidthFor(sw);
             float inputW = InputWidthFor(sw);
             float blockW = Mathf.Max(chatW, inputW);
-            float offX = Mathf.Max(0f, cfgOffsetX.Value);
-            float offY = Mathf.Max(0f, cfgOffsetY.Value);
+            float offX = GapX;
+            float offY = GapY;
 
             float blockX = SideRight ? sw - offX - blockW : offX;
             float inputH = fs + 10f;
