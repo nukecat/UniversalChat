@@ -78,7 +78,7 @@ With no adapter at all, typed messages are simply echoed locally.
 
 ## Config (`UserData/MelonPreferences.cfg`, category `UniversalChat`)
 OpenKey, PlayerName, FontSize, Scale, BackgroundOpacity, FadeDelaySeconds,
-VisibleLinesClosed/Open, MaxHistory, UnlockCursorWhileOpen, AllowRichTextInput, ShowSyntaxErrors,
+VisibleLinesClosed/Open, MaxHistory, TextShadow (`AUTO` / `OFF`), UnlockCursorWhileOpen, AllowRichTextInput, ShowSyntaxErrors,
 Renderer (`UGUI` default, or `IMGUI`), TextEngine (`AUTO` default or `LEGACY`), DebugInput (logs every key event to the console).
 
 Placement (everything is measured in chat pixels, so it follows `Scale`):

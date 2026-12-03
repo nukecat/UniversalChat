@@ -59,6 +59,7 @@ namespace UniversalChat
         MelonPreferences_Entry<float> cfgOffsetY;
         MelonPreferences_Entry<float> cfgPadding;
         MelonPreferences_Entry<bool> cfgErrors;
+        MelonPreferences_Entry<string> cfgShadow;
         MelonPreferences_Entry<float> cfgOpacity;
         MelonPreferences_Entry<float> cfgFadeDelay;
         MelonPreferences_Entry<int> cfgClosedLines;
@@ -90,6 +91,7 @@ namespace UniversalChat
             cfgOffsetX      = cat.CreateEntry("OffsetX", 8f, description: "Gap between the chosen screen edge and the chat, in chat pixels.");
             cfgOffsetY      = cat.CreateEntry("OffsetY", 8f, description: "Gap between the bottom of the screen and the chat, in chat pixels.");
             cfgPadding      = cat.CreateEntry("Padding", 0f, description: "Extra space kept free on every screen border, in chat pixels. Added on top of OffsetX/OffsetY, and also keeps the chat off the opposite edge.");
+            cfgShadow       = cat.CreateEntry("TextShadow", "AUTO", description: "AUTO = drop shadow on message lines where it can be drawn reliably (TextMeshPro: only if the font shader supports Underlay). OFF = never.");
             cfgErrors       = cat.CreateEntry("ShowSyntaxErrors", true, description: "Show red command errors (wrong argument type, unknown command, too many arguments) when there are no suggestions.");
             cfgOpacity      = cat.CreateEntry("BackgroundOpacity", 0.5f);
             cfgFadeDelay    = cat.CreateEntry("FadeDelaySeconds", 8f);
@@ -351,6 +353,8 @@ namespace UniversalChat
 
         const float SugPad = 4f;   // horizontal padding inside a suggestion row
 
+        bool ShadowOn { get { return !string.Equals(cfgShadow.Value, "OFF", StringComparison.OrdinalIgnoreCase); } }
+
         bool SideRight { get { return string.Equals(cfgSide.Value, "RIGHT", StringComparison.OrdinalIgnoreCase); } }
 
         /// <summary>Width of the message list for a screen (or canvas) of the given width.</summary>
@@ -454,7 +458,7 @@ namespace UniversalChat
                 GUI.DrawTexture(new Rect(x, y, w, h), Texture2D.whiteTexture);
 
                 GUI.color = new Color(1f, 1f, 1f, a);
-                GUI.Label(new Rect(x + 5f, y + 2f, textW, h), l.Shadow, shadowStyle);  // drop shadow
+                if (ShadowOn) GUI.Label(new Rect(x + 5f, y + 2f, textW, h), l.Shadow, shadowStyle);  // drop shadow
                 GUI.Label(new Rect(x + 4f, y + 1f, textW, h), l.Text, lineStyle);
 
                 drawn++;

@@ -21,7 +21,6 @@ namespace UniversalChat
             public Image Bg;
             public CanvasGroup Group;
             public IUiText Text;
-            public IUiText ShadowText;   // TextMeshPro only: dark copy behind the text (TMP ignores UI Shadow)
             public Line Source;
         }
 
@@ -50,7 +49,7 @@ namespace UniversalChat
 
         float uScale = -1f, uChatW = -1f, uInputW = -1f, uBlockW, uInputH, uOpacity = -1f;
         float uOffX = -1f, uOffY = -1f, uSugBoxW, uSugPrefixW;
-        bool uRight;
+        bool uRight, uShadowOn, uShadowWarned;
         int uFs = -1, uFontRev = -1, sugRev, uSugRevShown = -1;
         string uLastDisplay;
 
@@ -231,22 +230,7 @@ namespace UniversalChat
             lg.childForceExpandHeight = false;
 
             row.Text = NewText("Text", rt, UiAlign.UpperLeft, true, true);
-            if (uTmp)
-            {
-                // TextMeshPro ignores UI mesh effects, so draw a dark copy one pixel down-right behind the text.
-                // It ignores the layout group and mirrors the row padding (4,1) shifted by (+1,-1).
-                row.ShadowText = NewText("Shadow", rt, UiAlign.UpperLeft, true, true);
-                row.ShadowText.SetColor(new Color(0.2f, 0.2f, 0.2f, 1f));
-                row.ShadowText.Rect.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
-                Stretch(row.ShadowText.Rect, 5f, 0f, 3f, 2f);
-                row.ShadowText.Rect.SetAsFirstSibling();
-            }
-            else
-            {
-                Shadow sh = row.Text.Rect.gameObject.AddComponent<Shadow>();   // drop shadow, ignores rich-text colours
-                sh.effectColor = new Color(0.2f, 0.2f, 0.2f, 1f);
-                sh.effectDistance = new Vector2(1f, -1f);
-            }
+            // the drop shadow is applied by ApplyUguiShadows (TextShadow setting)
 
             go.SetActive(false);
             return row;
@@ -281,7 +265,7 @@ namespace UniversalChat
                 bool right = SideRight;
                 float offX = GapX;
                 float offY = GapY;
-                if (s != uScale || fs != uFs || Mathf.Abs(chatW - uChatW) > 0.5f || Mathf.Abs(inputW - uInputW) > 0.5f ||
+                if (ShadowOn != uShadowOn || s != uScale || fs != uFs || Mathf.Abs(chatW - uChatW) > 0.5f || Mathf.Abs(inputW - uInputW) > 0.5f ||
                     cfgOpacity.Value != uOpacity || right != uRight || offX != uOffX || offY != uOffY)
                     ApplyUguiMetrics(s, fs, chatW, inputW, right, offX, offY);
                 if (uFontRev != ChatAPI.FontRevision) ApplyUguiFonts();
@@ -298,6 +282,7 @@ namespace UniversalChat
         {
             uFontRev = ChatAPI.FontRevision;
             foreach (IUiText t in uTexts) t.ApplyFonts(ChatAPI.Font, ChatAPI.TmpFont, ChatAPI.TmpSpriteAsset);
+            ApplyUguiShadows();   // a new font means a new material: the shadow has to be set up again
             uLastDisplay = null;
             uSugRevShown = -1;
         }
@@ -331,10 +316,27 @@ namespace UniversalChat
             uSugBg.color = new Color(0f, 0f, 0f, Mathf.Clamp01(uOpacity + 0.2f));
 
             foreach (IUiText t in uTexts) t.SetFontSize(fs);
+            ApplyUguiShadows();
             foreach (RowUi r in uRows) r.Bg.color = new Color(0f, 0f, 0f, uOpacity);
 
             uLastDisplay = null;
             uSugRevShown = -1;
+        }
+
+        /// <summary>Drop shadow on the message lines (not on the input or the suggestion box).</summary>
+        void ApplyUguiShadows()
+        {
+            bool on = ShadowOn;
+            bool ok = true;
+            Color c = new Color(0.2f, 0.2f, 0.2f, 1f);
+            foreach (RowUi row in uRows) ok &= row.Text.SetShadow(on, c, 1f);
+            uShadowOn = on;
+
+            if (on && !ok && !uShadowWarned)
+            {
+                uShadowWarned = true;
+                LoggerInstance.Msg("Text shadow: this TextMeshPro font's shader has no Underlay, so lines are drawn without a shadow.");
+            }
         }
 
         void UpdateUguiLines()
@@ -371,7 +373,6 @@ namespace UniversalChat
                 {
                     row.Source = uVis[vi];
                     row.Text.SetText(uVis[vi].Text);
-                    if (row.ShadowText != null) row.ShadowText.SetText(uVis[vi].Shadow);
                 }
                 row.Group.alpha = uAlpha[vi];
             }
