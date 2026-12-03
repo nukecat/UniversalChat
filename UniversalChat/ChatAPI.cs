@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Brigadier.NET;
+using Brigadier.NET.Exceptions;
 using MelonLoader;
 using UnityEngine;
 
@@ -17,6 +18,12 @@ namespace UniversalChat
         public void Reply(string richText) { ChatAPI.Print(richText); }
 
         public void Error(string text) { ChatAPI.Print(ChatFormat.Colorize(text, ChatFormat.Red)); }
+
+        internal bool Forwarded;
+
+        /// <summary>Call inside Executes to hand the line to the adapter (e.g. the server) after all, as if no
+        /// local command had matched. Lets a command be local only for some inputs.</summary>
+        public void Forward() { Forwarded = true; }
     }
 
     /// <summary>Public surface of UniversalChat. Adapter mods only ever talk to this class.</summary>
@@ -29,12 +36,24 @@ namespace UniversalChat
 
         static readonly List<CommandDispatcher<ChatSource>> trees = new List<CommandDispatcher<ChatSource>>();
 
-        /// <summary>The default command tree. The chat uses trees ONLY for suggestions: it never runs or
-        /// validates anything in them. Describe the shape of your commands, e.g.
+        /// <summary>The default command tree for the SHAPE of server / game commands. Only <see cref="Commands"/> is
+        /// ever executed; this one is used ONLY for suggestions and errors, the chat never runs or validates it. Describe the shape of your commands, e.g.
         /// Dispatcher.Register(l => l.Literal("tp").Then(a => a.Argument("x", Arguments.Float()))).</summary>
         public static readonly CommandDispatcher<ChatSource> Dispatcher = new CommandDispatcher<ChatSource>();
 
-        static ChatAPI() { trees.Add(Dispatcher); }
+        /// <summary>LOCAL commands: unlike every other tree, the chat itself executes these, so any mod can add
+        /// commands with only UniversalChat as a dependency (no adapter, no game code). Register with Executes:
+        /// ChatAPI.Commands.Register(l => l.Literal("heal").Executes(c => { c.Source.Reply("ok"); return 1; })).
+        /// It is one shared Brigadier tree, so registering under an existing literal MERGES: another mod can add
+        /// a subcommand to /foo, and the same argument name keeps the first type that was registered.
+        ///
+        /// A line runs locally only when this tree matches the WHOLE line and ends on a node with Executes.
+        /// Everything else goes on to MessageSubmitted, so one command can have local and server branches
+        /// (local /foo bar, server /foo baz). If both define exactly the same path, the local one wins.</summary>
+        public static readonly CommandDispatcher<ChatSource> Commands = new CommandDispatcher<ChatSource>();
+
+        // local commands come first so they win suggestion order too
+        static ChatAPI() { trees.Add(Commands); trees.Add(Dispatcher); }
 
         /// <summary>Adds another tree for suggestions (e.g. one synced from a server, or your own local
         /// commands). Earlier trees win on name clashes.</summary>
@@ -155,15 +174,50 @@ namespace UniversalChat
             text = text.Trim();
             if (text.Length == 0) return;
 
+            if (TryRunLocal(text)) return;   // a local command: the adapter never sees it
+
             if (MessageSubmitted != null)
             {
                 try { MessageSubmitted(text); }
                 catch (Exception ex) { MelonLogger.Error(ex); }
             }
+            else if (MatchPrefix(text) != null && Commands.GetRoot().Children.Count > 0)
+            {
+                // no adapter to take it, and it looks like a command: say so instead of posting it as chat
+                Print(ChatFormat.Colorize("Unknown or incomplete command", ChatFormat.Red));
+            }
             else
             {
                 Receive(LocalName, text);
             }
+        }
+
+        /// <summary>Runs the line if the local tree matches all of it and ends on an executable node.
+        /// Returns true when the line was handled here (false = pass it on).</summary>
+        static bool TryRunLocal(string text)
+        {
+            string prefix = MatchPrefix(text);
+            if (prefix == null || Commands.GetRoot().Children.Count == 0) return false;
+
+            var source = new ChatSource(LocalName);
+            try
+            {
+                var parse = Commands.Parse(text.Substring(prefix.Length), source);
+
+                // partly matched, failed to parse, or stopped on a node with no Executes: not ours (maybe the server's)
+                if (parse.Reader.CanRead() || parse.Exceptions.Count > 0 || parse.Context.Command == null) return false;
+
+                Commands.Execute(parse);
+            }
+            catch (Exception ex)
+            {
+                string message = ex is CommandSyntaxException ? ChatMod.CleanError(ex.Message) : ex.Message;
+                Print(ChatFormat.Colorize(message, ChatFormat.Red));
+                if (!(ex is CommandSyntaxException)) MelonLogger.Error(ex);
+                return true;   // it was ours and it failed: don't also send it on
+            }
+
+            return !source.Forwarded;
         }
 
         internal static void RaiseOpenState(bool open)

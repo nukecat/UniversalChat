@@ -20,9 +20,6 @@ namespace ChatAdapterExample
     /// </summary>
     public class Adapter : MelonMod
     {
-        // Our own client-side commands: used for suggestions AND executed by us below.
-        readonly CommandDispatcher<ChatSource> local = new CommandDispatcher<ChatSource>();
-
         public override void OnInitializeMelon()
         {
             // 1. every submitted line arrives here, untouched
@@ -32,8 +29,11 @@ namespace ChatAdapterExample
             ChatAPI.Dispatcher.Register(l => l.Literal("kick")
                 .Then(a => a.Argument("player", Arguments.Word())));
 
-            // 4b. local commands: registered with Executes, shown in suggestions via AddTree
-            local.Register(l => l.Literal("heal")
+            // 4b. local commands: ChatAPI.Commands is run BY THE CHAT (nothing to do in OnSubmitted), and any other
+            // mod can add to it the same way, without knowing about this adapter or the game.
+            // A line runs locally only if it fully matches a node with Executes; everything else comes to
+            // OnSubmitted, so a command can have local and server branches (here: local /tp, server /kick).
+            ChatAPI.Commands.Register(l => l.Literal("heal")
                 .Executes(c =>
                 {
                     // Player.Local.Heal();
@@ -41,7 +41,7 @@ namespace ChatAdapterExample
                     return 1;
                 }));
 
-            local.Register(l => l.Literal("tp")
+            ChatAPI.Commands.Register(l => l.Literal("tp")
                 .Then(a => a.Argument("x", Arguments.Float())
                     .Then(b => b.Argument("y", Arguments.Float())
                         .Executes(c =>
@@ -52,7 +52,6 @@ namespace ChatAdapterExample
                             c.Source.Reply("Teleported to " + x + ", " + y);
                             return 1;
                         }))));
-            ChatAPI.AddTree(local);
 
             // optional: fonts and icons from the GAME's own assets (TextMeshPro engine, see README "Fonts and icons").
             // Grab them however the game exposes them, e.g. from one of its existing TMP texts or by name:
@@ -83,16 +82,7 @@ namespace ChatAdapterExample
             {
                 string command = text.Substring(1);
 
-                // run it ourselves if it is one of our local commands
-                var source = new ChatSource("Me");
-                var parse = local.Parse(command, source);
-                if (parse.Context.Nodes.Count > 0)
-                {
-                    try { local.Execute(parse); }
-                    catch (CommandSyntaxException ex) { source.Error(ex.Message.Replace("<--[HERE]", " [HERE]")); }
-                    return;
-                }
-
+                // local commands never get here: the chat already ran them
                 // MyGameNetwork.SendCommand(command);        // <- the server executes it
                 return;
             }

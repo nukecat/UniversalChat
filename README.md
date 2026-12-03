@@ -38,6 +38,7 @@ See `ExampleAdapter/ChatAdapter.cs`. Reference `UniversalChat.dll`, then:
 | send what the player types| `ChatAPI.MessageSubmitted += text => ...`        |
 | block game controls       | Harmony prefix returning `!ChatAPI.IsOpen`       |
 | restrict when chat opens  | `ChatAPI.CanOpen = () => ...`                    |
+| add a local command (any mod, no adapter needed) | `ChatAPI.Commands.Register(l => l.Literal("heal").Executes(c => { c.Source.Reply("ok"); return 1; }))` |
 | show commands in suggestions | `ChatAPI.Dispatcher.Register(l => l.Literal("tp").Then(a => a.Argument("x", Arguments.Float())))` (shape only, the chat never runs it) |
 | use several trees (local + server, swappable) | `ChatAPI.AddTree(tree)` / `ChatAPI.RemoveTree(tree)` |
 | where command text starts | `ChatAPI.CommandPrefix = "/"` (default, suggestions only) |
@@ -47,10 +48,20 @@ See `ExampleAdapter/ChatAdapter.cs`. Reference `UniversalChat.dll`, then:
 `ChatSource` (`c.Source.Reply(richText)`, `c.Source.Error(text)`) is a handy source type if you execute
 Brigadier commands yourself.
 
-**The chat never runs or checks commands.** Every submitted line reaches `MessageSubmitted` untouched, and the adapter
-decides what it is: normal chat, a server command, or a local command it executes itself (the example adapter runs its
-own Brigadier dispatcher for that). Command trees (`ChatAPI.Dispatcher` plus any added with `ChatAPI.AddTree`) are used
-only for suggestions, so nothing in them needs `Executes` and a wrong or missing node never blocks a line.
+**Local commands.** `ChatAPI.Commands` is the one tree the chat itself *runs*, so any mod can add commands with only
+UniversalChat (and Brigadier.NET) as a dependency, with no adapter and no game code (add
+`[assembly: MelonAdditionalDependencies("UniversalChat")]` for load order). It is a single shared Brigadier tree, so
+registering under an existing literal merges: a second mod can add a subcommand to another mod's `/foo`.
+
+A line runs locally only if `Commands` matches **all** of it and ends on a node with `Executes`. Everything else goes on
+to `MessageSubmitted` untouched, so one command can have local and server branches (local `/foo bar`, server
+`/foo baz`; suggestions show both). If both sides define exactly the same path, the local one wins. Inside a handler,
+`c.Source.Forward()` hands the line to the adapter after all. A failing command prints a red error and is not forwarded.
+With no adapter at all, an unmatched `/...` line prints "Unknown or incomplete command" instead of being posted as chat.
+
+**Everything else is not checked.** Other lines reach `MessageSubmitted` untouched, and the adapter decides what they
+are. The remaining trees (`ChatAPI.Dispatcher`, plus any added with `ChatAPI.AddTree`) are used only for suggestions and
+errors, so nothing in them needs `Executes` and a wrong or missing node never blocks a line.
 
 Suggestions start after `CommandPrefix` (default `/`) and merge all trees into one list: commands, the branches that
 can follow (`tp  <x> <y>`), and argument placeholders. `Up`/`Down` move the highlighted entry, `Tab` accepts it and the

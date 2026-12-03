@@ -678,7 +678,7 @@ namespace UniversalChat
         // Brigadier appends " at position N: ...<--[HERE]" to its messages; the box only wants the first part.
         static readonly Regex ErrorContext = new Regex(@"\s+at position \d+:.*$", RegexOptions.Singleline);
 
-        static string CleanError(string message)
+        internal static string CleanError(string message)
         {
             if (string.IsNullOrEmpty(message)) return "";
             return ErrorContext.Replace(message, "").Replace("<--[HERE]", "").Trim();
