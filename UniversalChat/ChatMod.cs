@@ -22,7 +22,7 @@ namespace UniversalChat
         string input = "";
         int scroll;
         int openFrame;
-        char swallowChar;
+        bool swallowNext;   // the open key's own character event is still to come
         CursorLockMode savedLock;
         bool savedVisible;
 
@@ -127,8 +127,7 @@ namespace UniversalChat
                 input = "";
                 caret = 0;
                 historyIndex = -1;
-                string k = cfgOpenKey.Value.ToString();
-                swallowChar = k.Length == 1 ? char.ToLowerInvariant(k[0]) : '\0';
+                swallowNext = false;   // armed by the open-key handler in HandleKeys (not by ChatAPI.Open())
 
                 savedLock = Cursor.lockState;
                 savedVisible = Cursor.visible;
@@ -200,7 +199,7 @@ namespace UniversalChat
                 if (e.keyCode == cfgOpenKey.Value)
                 {
                     SetOpen(true);
-                    if (ChatAPI.IsOpen) e.Use();
+                    if (ChatAPI.IsOpen) { swallowNext = true; e.Use(); }
                 }
                 return;
             }
@@ -239,13 +238,14 @@ namespace UniversalChat
                     break;
             }
 
-            // The key that opened the chat also produces a character event; don't type it.
-            if (swallowChar != '\0' && e.character != '\0' &&
-                char.ToLowerInvariant(e.character) == swallowChar &&
-                Time.frameCount - openFrame <= 1)
+            // The key press that opened the chat is followed by a separate character event for the same press.
+            // Drop it by timing, not by comparing characters: on another keyboard layout (Russian, ...) the
+            // same physical key types a different character, so "is it a 't'?" never matches.
+            if (swallowNext && Time.frameCount - openFrame > 1) swallowNext = false;
+            if (swallowNext && e.character != '\0')
             {
+                swallowNext = false;
                 e.Use();
-                swallowChar = '\0';
                 return;
             }
 
