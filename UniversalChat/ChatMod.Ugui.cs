@@ -143,6 +143,7 @@ namespace UniversalChat
             Canvas canvas = uRoot.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             canvas.sortingOrder = 32000;                       // above (almost) everything
+            canvas.pixelPerfect = true;                        // snap rects to whole pixels: no 1px gaps / dark seams between line backgrounds
 
             CanvasScaler scaler = uRoot.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;

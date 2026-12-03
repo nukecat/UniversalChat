@@ -73,6 +73,7 @@ namespace UniversalChat
 
         GUIStyle lineStyle, shadowStyle, inputStyle, menuStyle;
         GUIContent measure;
+        float guiScale = 1f;   // IMGUI: screen pixels per chat unit (GUI.matrix scale), for pixel snapping
 
         public override void OnInitializeMelon()
         {
@@ -338,6 +339,7 @@ namespace UniversalChat
             EnsureStyles();
 
             float s = Mathf.Max(0.5f, cfgScale.Value) * Mathf.Clamp(Screen.height / 1080f, 0.75f, 2f);
+            guiScale = s;
             Matrix4x4 oldMatrix = GUI.matrix;
             Color oldColor = GUI.color;
             GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
@@ -425,9 +427,15 @@ namespace UniversalChat
             int maxLines = Mathf.Max(1, open ? cfgOpenLines.Value : cfgClosedLines.Value);
             scroll = Mathf.Clamp(scroll, 0, Mathf.Max(0, lines.Count - maxLines));
 
+            // Snap everything to whole SCREEN pixels (k = pixels per chat unit) and stack rows with integer
+            // pixel math: a row's top is then exactly the next row's bottom, so no 1px gaps or dark seams.
+            float k = Mathf.Max(0.01f, guiScale);
+            x = Mathf.Round(x * k) / k;
+            w = Mathf.Round(w * k) / k;
+            int yPx = Mathf.RoundToInt(bottom * k);
+
             float now = Time.unscaledTime;
             float textW = w - 8f;
-            float y = bottom;
             int drawn = 0;
 
             for (int i = lines.Count - 1 - scroll; i >= 0 && drawn < maxLines; i--)
@@ -437,8 +445,10 @@ namespace UniversalChat
                 if (a <= 0f) break;   // older lines are even more faded
 
                 measure.text = l.Text;
-                float h = lineStyle.CalcHeight(measure, textW) + 2f;
-                y -= h;
+                int hPx = Mathf.Max(1, Mathf.CeilToInt((lineStyle.CalcHeight(measure, textW) + 2f) * k - 0.001f));
+                yPx -= hPx;
+                float h = hPx / k;
+                float y = yPx / k;
 
                 GUI.color = new Color(0f, 0f, 0f, cfgOpacity.Value * a);
                 GUI.DrawTexture(new Rect(x, y, w, h), Texture2D.whiteTexture);
