@@ -5,7 +5,7 @@ using Brigadier.NET.Tree;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(UniversalChat.ChatMod), "UniversalChat", "1.0.0", "nukcat")]
+[assembly: MelonInfo(typeof(UniversalChat.ChatMod), "UniversalChat", "1.0.1", "nukcat")]
 // No [assembly: MelonGame] on purpose -> loads in any game.
 
 namespace UniversalChat
@@ -651,23 +651,35 @@ namespace UniversalChat
                     }
                 }
 
-                // values from custom suggestion providers (enums, player names, ...)
-                var task = dispatcher.GetCompletionSuggestions(parse, cursor);
-                if (task.IsCompleted)
+                // values from custom suggestion providers (enums, player names, ...).
+                // Not dispatcher.GetCompletionSuggestions: Brigadier asks EVERY child node there and ignores
+                // Requires, so a command hidden for this source (.Requires(_ => inRoom)) would come back anyway.
+                string truncated = parse.Reader.String.Substring(0, cursor);
+                string truncatedLower = truncated.ToLowerInvariant();
+                foreach (var node in ctx.Parent.Children)
                 {
-                    foreach (var sug in task.Result.List)
+                    if (!node.CanUse(source)) continue;
+                    try
                     {
-                        if (!seen.Add(sug.Text)) continue;
-                        NoteStart(plen + sug.Range.Start);
-                        literals.Add(new Sug
+                        var task = node.ListSuggestions(parse.Context.Build(truncated),
+                            new Brigadier.NET.Suggestion.SuggestionsBuilder(truncated, truncatedLower, start));
+                        if (!task.IsCompleted) continue;
+
+                        foreach (var sug in task.Result.List)
                         {
-                            Label = Safe(sug.Text),
-                            Apply = prefix + sug.Apply(cmd),
-                            Caret = plen + sug.Range.Start + sug.Text.Length,
-                            Selectable = true,
-                            Start = plen + sug.Range.Start
-                        });
+                            if (!seen.Add(sug.Text)) continue;
+                            NoteStart(plen + sug.Range.Start);
+                            literals.Add(new Sug
+                            {
+                                Label = Safe(sug.Text),
+                                Apply = prefix + sug.Apply(cmd),
+                                Caret = plen + sug.Range.Start + sug.Text.Length,
+                                Selectable = true,
+                                Start = plen + sug.Range.Start
+                            });
+                        }
                     }
+                    catch { }
                 }
             }
             catch { }
