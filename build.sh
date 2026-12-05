@@ -31,7 +31,10 @@ zip_stage() {
 build_runtime() {   # <Mono|IL2CPP> <target framework>
   local rt=$1 tfm=$2
   echo "::group::UniversalChat ($rt, $tfm)"
-  dotnet build UniversalChat/UniversalChat.csproj -c "$CONFIG" -f "$tfm" -o "$OUT/$rt/UniversalChat"
+  # CopyLocalLockFileAssemblies: a net6.0 class library does not copy its NuGet dependencies (Brigadier.NET)
+  # to the output by default, net472 does. Compile-only packages are ExcludeAssets=runtime, so still not copied.
+  dotnet build UniversalChat/UniversalChat.csproj -c "$CONFIG" -f "$tfm" -o "$OUT/$rt/UniversalChat" \
+    -p:CopyLocalLockFileAssemblies=true
   echo "::endgroup::"
 
   local bin="$OUT/$rt/UniversalChat" stage="$OUT/stage/UniversalChat.MelonLoader.$rt"
