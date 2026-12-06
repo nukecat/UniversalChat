@@ -2,6 +2,7 @@ using Brigadier.NET;
 using Brigadier.NET.Exceptions;
 using HarmonyLib;
 using MelonLoader;
+using UnityEngine;
 using UniversalChat;
 
 [assembly: MelonInfo(typeof(ChatAdapterExample.Adapter), "MyGame Chat Adapter", "1.0.0", "YourName")]
@@ -15,8 +16,9 @@ namespace ChatAdapterExample
     /// purely for SUGGESTIONS. It never runs or validates a command. You decide what each line means.
     ///   1. OUTGOING:    MessageSubmitted -> chat, server command or local command, your call.
     ///   2. INCOMING:    when the game receives a chat message, call ChatAPI.Receive.
-    ///   3. INPUT:       stop the game from reacting to keys while the chat is open.
-    ///   4. SUGGESTIONS: describe your commands in a tree (ChatAPI.Dispatcher / AddTree).
+    ///   3. OPENING:     the chat has no open key. You decide what opens it and call ChatAPI.Open().
+    ///   4. INPUT:       nothing to do for the legacy Input class: the chat hides it from the game while open.
+    ///   5. SUGGESTIONS: describe your commands in a tree (ChatAPI.Dispatcher / AddTree).
     /// </summary>
     public class Adapter : MelonMod
     {
@@ -72,7 +74,17 @@ namespace ChatAdapterExample
             // optional: only allow chat in gameplay
             // ChatAPI.CanOpen = () => GameManager.Instance != null && GameManager.Instance.InMatch;
 
-            ChatAPI.Info("Chat adapter loaded. Press T to chat, Tab completes commands.");
+            ChatAPI.Info("Chat adapter loaded. Press T to chat, / for a command, Tab completes commands.");
+        }
+
+        // 3. opening: any key, button or game event, your call. The character of the key press that opened the chat
+        // is swallowed automatically. The chat closes itself on Enter (send) and Escape.
+        public override void OnUpdate()
+        {
+            if (ChatAPI.IsOpen) return;
+
+            if (Input.GetKeyDown(KeyCode.T)) ChatAPI.Open();
+            else if (Input.GetKeyDown(KeyCode.Slash)) ChatAPI.Open("/");   // opens with the "/" already typed
         }
 
         void OnSubmitted(string text)
@@ -99,10 +111,12 @@ namespace ChatAdapterExample
     //     static void Postfix(string playerName, string message) => ChatAPI.Receive(playerName, message);
     // }
 
-    // 3. input: skip the game's player controls while typing
+    // 4. input: only needed for input the chat cannot hide by itself, i.e. NOT the legacy UnityEngine.Input
+    // (Input.GetKey, GetAxis, GetMouseButton, ... all report "nothing" while the chat is open), for example the
+    // new Input System, Rewired, or a game that reads the keyboard through its own native code:
     // [HarmonyPatch(typeof(PlayerController), "Update")]
     // static class BlockInputPatch
     // {
-    //     static bool Prefix() => !ChatAPI.IsOpen;   // false = skip original
+    //     static bool Prefix() => !ChatAPI.InputBlocked;   // false = skip original
     // }
 }

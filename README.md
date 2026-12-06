@@ -36,8 +36,9 @@ See `ExampleAdapter/ChatAdapter.cs`. Reference `UniversalChat.dll`, then:
 |---------------------------|--------------------------------------------------|
 | show an incoming message  | `ChatAPI.Receive(name, msg)` / `ChatAPI.Print(richText)` |
 | send what the player types| `ChatAPI.MessageSubmitted += text => ...`        |
-| block game controls       | Harmony prefix returning `!ChatAPI.IsOpen`       |
-| restrict when chat opens  | `ChatAPI.CanOpen = () => ...`                    |
+| open the chat             | `ChatAPI.Open()` / `ChatAPI.Open("/")` from whatever key, button or event you like. The chat has **no open key** of its own |
+| block game controls       | automatic for the legacy `Input` class (see below); for other input systems a Harmony prefix returning `!ChatAPI.InputBlocked` |
+| restrict when chat opens  | `ChatAPI.CanOpen = () => ...` (applies to every `Open()`) |
 | add a local command (any mod, no adapter needed) | `ChatAPI.Commands.Register(l => l.Literal("heal").Executes(c => { c.Source.Reply("ok"); return 1; }))` |
 | show commands in suggestions | `ChatAPI.Dispatcher.Register(l => l.Literal("tp").Then(a => a.Argument("x", Arguments.Float())))` (shape only, the chat never runs it) |
 | use several trees (local + server, swappable) | `ChatAPI.AddTree(tree)` / `ChatAPI.RemoveTree(tree)` |
@@ -65,7 +66,7 @@ errors, so nothing in them needs `Executes` and a wrong or missing node never bl
 
 Suggestions start after `CommandPrefix` (default `/`) and merge all trees into one list: commands, the branches that
 can follow (`tp  <x> <y>`), and argument placeholders. `Up`/`Down` move the highlighted entry, `Tab` accepts it and the
-box then shows the next level. Without suggestions, `Up`/`Down` browse your input history. Earlier trees win on name
+box then shows the next level. Without suggestions (or while you are browsing history), `Up`/`Down` browse your input history. Earlier trees win on name
 clashes. The box lines up with the word being completed (it moves along as you type or the input scrolls) and stays
 inside the chat.
 
@@ -88,8 +89,8 @@ tree are still reported. `ShowSyntaxErrors = false` (or the config entry) turns 
 With no adapter at all, typed messages are simply echoed locally.
 
 ## Config (`UserData/MelonPreferences.cfg`, category `UniversalChat`)
-OpenKey, PlayerName, FontSize, Scale, BackgroundOpacity, FadeDelaySeconds,
-VisibleLinesClosed/Open, MaxHistory, TextShadow (`AUTO` / `OFF`), UnlockCursorWhileOpen, AllowRichTextInput, ShowSyntaxErrors,
+PlayerName, FontSize, Scale, BackgroundOpacity, FadeDelaySeconds,
+VisibleLinesClosed/Open, MaxHistory, TextShadow (`AUTO` / `OFF`), UnlockCursorWhileOpen, BlockGameInput, AllowRichTextInput, ShowSyntaxErrors,
 Renderer (`UGUI` default, or `IMGUI`), TextEngine (`AUTO` default or `LEGACY`), DebugInput (logs every key event to the console).
 
 Placement (everything is measured in chat pixels, so it follows `Scale`):
@@ -105,8 +106,34 @@ Placement (everything is measured in chat pixels, so it follows `Scale`):
 
 When the input is wider or narrower than the messages, both are flush with the chosen side.
 
-Player-typed rich text is stripped by default (so nobody can spam giant `<size>` text);
-set `AllowRichTextInput = true` to allow it.
+Player-typed rich text is stripped by default (every `<tag>`, including TextMeshPro's, so nobody can spam giant
+text or inject sprites); set `AllowRichTextInput = true` to allow it.
+
+## Opening the chat
+There is no open key in UniversalChat: the adapter decides, usually in `OnUpdate`
+(`if (Input.GetKeyDown(KeyCode.T)) ChatAPI.Open();`, see `ExampleAdapter`). `ChatAPI.Open("/")` opens with text already
+typed. The character that the opening key press produces is swallowed for you, and so is an Enter / Escape press that
+opened it, so any key works. Inside the chat, Enter sends and Escape closes.
+
+## Input blocking
+While the chat is open (`ChatAPI.BlockGameInput`, config `BlockGameInput`, default on) the game gets no input:
+
+- every legacy `UnityEngine.Input` query (`GetKey*`, `GetButton*`, `GetAxis*`, `GetMouseButton*`, `anyKey`,
+  `inputString`, `mouseScrollDelta`, `touchCount`) is patched with Harmony to answer "nothing"; `mousePosition` still
+  works so the game's UI can hover,
+- IMGUI key, mouse and scroll events are consumed so other `OnGUI` code never sees them,
+- `EventSystem.sendNavigationEvents` is switched off, so arrows / Enter cannot move or press the game's own uGUI buttons.
+
+The chat reads its own keys from IMGUI events, so it is not affected. **Not covered:** the new Input System, Rewired and
+similar; patch those with `ChatAPI.InputBlocked`. On IL2CPP the `Input` patch detours the native method, which only
+works where the game did not inline the call. If a patch fails, the log says so and the chat still works.
+
+## Editing
+The input bar behaves like a normal text field: `Left`/`Right`/`Home`/`End` (hold `Shift` to select, `Ctrl` to jump by
+word), `Backspace`/`Delete` (`Ctrl` deletes a word), `Ctrl+A` select all, `Ctrl+C` / `Ctrl+X` / `Ctrl+V` (also
+`Ctrl+Insert` / `Shift+Insert`), `PageUp`/`PageDown` scroll the history. With the mouse: click to place the caret,
+drag to select, double click selects a word, triple click everything. `Up`/`Down` browse what you sent before (your
+unsent text comes back at the end), or move through suggestions when there are any.
 
 ## Renderers and text engines
 - **UGUI (default):** screen-space canvas with per-line backgrounds, shadows and wrapping. Typing still comes from

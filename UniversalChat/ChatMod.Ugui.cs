@@ -6,7 +6,7 @@ using UnityEngine.UI;
 namespace UniversalChat
 {
     /// <summary>
-    /// uGUI renderer. Keys/typing still come from IMGUI *events* (ChatMod.HandleKeys); this part only draws,
+    /// uGUI renderer. Keys/typing still come from IMGUI *events* (ChatMod.HandleEvent); this part only draws,
     /// with a Canvas + legacy UI Text, no IMGUI drawing calls and no TextMeshPro dependency.
     /// If anything here throws, the mod logs it once and falls back to the IMGUI renderer.
     /// </summary>
@@ -37,9 +37,10 @@ namespace UniversalChat
         static bool tmpActive;        // read by Safe()
         Font uFont;                   // legacy Text only
         GameObject uRoot;
-        RectTransform uCanvasRect, uPanel, uLinesRect, uInputRect, uInputTextRect, uSugBoxRect;
+        RectTransform uCanvasRect, uPanel, uLinesRect, uInputRect, uInputTextRect, uSugBoxRect, uSelRect, uCaretRect;
         IUiText uInputText;
-        Image uInputBg, uSugBg;
+        Image uInputBg, uSugBg, uSelImg, uCaretImg;
+        int uShownCaret = -1, uShownAnchor = -1;
 
         readonly List<RowUi> uRows = new List<RowUi>();
         readonly List<SugRowUi> uSugRows = new List<SugRowUi>();
@@ -180,9 +181,24 @@ namespace UniversalChat
             uInputBg = uInputRect.gameObject.AddComponent<Image>();
             uInputBg.raycastTarget = false;
             uInputRect.gameObject.AddComponent<RectMask2D>();
+
+            // selection highlight sits BEHIND the text (sibling order = draw order), the caret in front of it
+            uSelRect = NewRect("Selection", uInputRect);
+            BottomLeft(uSelRect);
+            uSelImg = uSelRect.gameObject.AddComponent<Image>();
+            uSelImg.raycastTarget = false;
+            uSelImg.color = SelectionColor;
+            uSelImg.enabled = false;
+
             uInputText = NewText("InputText", uInputRect, UiAlign.MiddleLeft, false, false);
             uInputTextRect = uInputText.Rect;
             BottomLeft(uInputTextRect);
+
+            uCaretRect = NewRect("Caret", uInputRect);
+            BottomLeft(uCaretRect);
+            uCaretImg = uCaretRect.gameObject.AddComponent<Image>();
+            uCaretImg.raycastTarget = false;
+            uCaretImg.color = Color.white;
             uInputRect.gameObject.SetActive(false);
 
             // suggestion box
@@ -372,7 +388,7 @@ namespace UniversalChat
                 if (row.Source != uVis[vi])
                 {
                     row.Source = uVis[vi];
-                    row.Text.SetText(uVis[vi].Text);
+                    row.Text.SetText(Shown(uVis[vi]));
                 }
                 row.Group.alpha = uAlpha[vi];
             }
@@ -384,29 +400,51 @@ namespace UniversalChat
             if (uInputRect.gameObject.activeSelf != open) uInputRect.gameObject.SetActive(open);
             if (!open) return;
 
-            caret = Mathf.Clamp(caret, 0, input.Length);
-            bool blink = ((int)(Time.unscaledTime * 2f)) % 2 == 0;
-            // Minecraft-style blinking underscore at the end, solid bar when editing in the middle
-            string display = caret >= input.Length ? input + (blink ? "_" : "") : input.Insert(caret, "|");
+            ClampEdit();
 
-            if (display != uLastDisplay)
+            // text, selection, caret position and scrolling only change when the text, the caret or the metrics do
+            if (uLastDisplay != input || uShownCaret != caret || uShownAnchor != anchor)
             {
-                uLastDisplay = display;
-                uInputText.SetText(display);
-                float over = uInputText.PreferredWidth - (uInputW - 12f);       // scroll long lines
-                uInputTextRect.anchoredPosition = new Vector2(4f - Mathf.Max(0f, over + 2f), 0f);
+                if (uLastDisplay != input) uInputText.SetText(input);
+                uLastDisplay = input;
+                uShownCaret = caret;
+                uShownAnchor = anchor;
+
+                UpdateInputScroll(uInputW - 8f);
+                float baseX = 4f - inputScroll;
+                uInputTextRect.anchoredPosition = new Vector2(baseX, 0f);
+
+                if (HasSel)
+                {
+                    float a = PrefixWidthUi(SelStart), b = PrefixWidthUi(SelEnd);
+                    uSelRect.anchoredPosition = new Vector2(baseX + a, 3f);
+                    uSelRect.sizeDelta = new Vector2(b - a, uInputH - 6f);
+                }
+                uSelImg.enabled = HasSel;
+
+                float cx = baseX + PrefixWidthUi(caret);
+                if (caret >= input.Length && !HasSel)   // Minecraft-style underscore at the end
+                {
+                    uCaretRect.anchoredPosition = new Vector2(cx + 1f, 4f);
+                    uCaretRect.sizeDelta = new Vector2(uFs * 0.6f, 2f);
+                }
+                else                                    // thin bar when editing in the middle / with a selection
+                {
+                    uCaretRect.anchoredPosition = new Vector2(cx, 3f);
+                    uCaretRect.sizeDelta = new Vector2(1.5f, uInputH - 6f);
+                }
             }
+
+            uCaretImg.enabled = ((int)((Time.unscaledTime - blinkEpoch) * 2f)) % 2 == 0;
         }
 
-        /// <summary>Width of input[0..count) as it is drawn in the input bar (including the caret bar if it sits before it).
+        /// <summary>Width of input[0..count) as it is drawn in the input bar.
         /// The trailing "|" keeps trailing spaces from being ignored by the text generators.</summary>
         float PrefixWidthUi(int count)
         {
             count = Mathf.Clamp(count, 0, input.Length);
             if (count == 0) return 0f;
-            string pre = input.Substring(0, count);
-            if (caret < input.Length && caret < count) pre = pre.Insert(caret, "|");   // middle-of-line caret is a real glyph
-            return uInputText.MeasureWidth(pre + "|") - uInputText.MeasureWidth("|");
+            return uInputText.MeasureWidth(input.Substring(0, count) + "|") - uInputText.MeasureWidth("|");
         }
 
         void UpdateUguiSuggestions()
@@ -454,7 +492,7 @@ namespace UniversalChat
 
             // Line the box up with the word being completed (or the offending word). Done every frame because
             // the input text scrolls; kept inside the block so it never leaves the screen.
-            float wordX = AlignX(uBlockW, uInputW) + uInputTextRect.anchoredPosition.x + uSugPrefixW;
+            float wordX = AlignX(uBlockW, uInputW) + 4f - inputScroll + uSugPrefixW;
             float boxX = Mathf.Clamp(wordX - SugPad, 0f, Mathf.Max(0f, uBlockW - uSugBoxW));
             uSugBoxRect.anchoredPosition = new Vector2(boxX, uInputH + 2f);
         }

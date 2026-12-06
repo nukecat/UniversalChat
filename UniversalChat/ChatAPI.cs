@@ -30,7 +30,9 @@ namespace UniversalChat
     public static class ChatAPI
     {
         internal static readonly ConcurrentQueue<string> Incoming = new ConcurrentQueue<string>();
-        internal static bool ClearRequested;
+
+        /// <summary>Queued by <see cref="Clear"/>. Compared by reference, so it is ordered correctly against Print calls.</summary>
+        internal static readonly string ClearToken = new string('\0', 1);
 
         // ---------- commands (Brigadier) ----------
 
@@ -103,13 +105,24 @@ namespace UniversalChat
 
         // ---------- state / hooks ----------
 
-        /// <summary>True while the input bar is open. Patch your game's input with this.</summary>
+        /// <summary>True while the input bar is open.</summary>
         public static bool IsOpen { get; internal set; }
+
+        /// <summary>While the chat is open, hide keyboard and mouse input from the game: every legacy
+        /// <c>UnityEngine.Input</c> query (GetKey*, GetButton*, GetAxis*, GetMouseButton*, anyKey, inputString, ...)
+        /// answers "nothing pressed", the IMGUI key events are consumed, and EventSystem navigation is switched off.
+        /// Default true (config: BlockGameInput). Games on the new Input System, Rewired etc. are not covered by this:
+        /// patch them with <see cref="InputBlocked"/>.</summary>
+        public static bool BlockGameInput = true;
+
+        /// <summary>True when the game should currently see no input (the chat is open and <see cref="BlockGameInput"/> is on).
+        /// Use it in your own patches for input systems UniversalChat cannot reach.</summary>
+        public static bool InputBlocked { get { return IsOpen && BlockGameInput; } }
 
         /// <summary>Master switch. Set false to hide chat entirely (e.g. in menus).</summary>
         public static bool Enabled = true;
 
-        /// <summary>Return false to prevent the chat from opening (e.g. not in gameplay).</summary>
+        /// <summary>Return false to prevent the chat from opening (e.g. not in gameplay). Applies to every <see cref="Open()"/>.</summary>
         public static Func<bool> CanOpen = () => true;
 
         /// <summary>Name used for local echo / command source when the adapter doesn't set one.</summary>
@@ -160,12 +173,20 @@ namespace UniversalChat
             Print(ChatFormat.Colorize(message, hexColor));
         }
 
-        public static void Clear() { ClearRequested = true; }
+        /// <summary>Removes every line printed before this call (lines printed after it stay).</summary>
+        public static void Clear() { Incoming.Enqueue(ClearToken); }
 
         // ---------- control ----------
 
-        public static void Open()  { if (ChatMod.Instance != null) ChatMod.Instance.SetOpen(true); }
-        public static void Close() { if (ChatMod.Instance != null) ChatMod.Instance.SetOpen(false); }
+        /// <summary>Opens the input bar. The chat has no open key of its own: the adapter decides which key, button
+        /// or game event calls this (see ExampleAdapter). The character event that belongs to the key press that
+        /// triggered it is swallowed automatically.</summary>
+        public static void Open()  { if (ChatMod.Instance != null) ChatMod.Instance.SetOpen(true, null); }
+
+        /// <summary>Opens the input bar with some text already typed, e.g. Open("/") for a command key.</summary>
+        public static void Open(string initialText) { if (ChatMod.Instance != null) ChatMod.Instance.SetOpen(true, initialText); }
+
+        public static void Close() { if (ChatMod.Instance != null) ChatMod.Instance.SetOpen(false, null); }
 
         /// <summary>Processes a line as if the player typed it.</summary>
         public static void Submit(string text)
@@ -176,10 +197,15 @@ namespace UniversalChat
 
             if (TryRunLocal(text)) return;   // a local command: the adapter never sees it
 
-            if (MessageSubmitted != null)
+            var handlers = MessageSubmitted;
+            if (handlers != null)
             {
-                try { MessageSubmitted(text); }
-                catch (Exception ex) { MelonLogger.Error(ex); }
+                // one handler throwing must not stop the others
+                foreach (Delegate d in handlers.GetInvocationList())
+                {
+                    try { ((Action<string>)d)(text); }
+                    catch (Exception ex) { MelonLogger.Error(ex); }
+                }
             }
             else if (MatchPrefix(text) != null && Commands.GetRoot().Children.Count > 0)
             {

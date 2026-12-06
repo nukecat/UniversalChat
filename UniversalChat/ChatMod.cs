@@ -5,7 +5,7 @@ using Brigadier.NET.Tree;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(UniversalChat.ChatMod), "UniversalChat", "1.0.1", "nukcat")]
+[assembly: MelonInfo(typeof(UniversalChat.ChatMod), "UniversalChat", "1.1.0", "nukcat")]
 // No [assembly: MelonGame] on purpose -> loads in any game.
 
 namespace UniversalChat
@@ -14,17 +14,34 @@ namespace UniversalChat
     {
         internal static ChatMod Instance;
 
-        class Line { public string Text; public string Shadow; public float Time; }
+        // Text = as printed, Plain = same without <sprite> tags (only TextMeshPro can draw those)
+        class Line { public string Text; public string Plain; public string Shadow; public float Time; }
+
+        const int MaxInput = 256;
+        const int MaxSavedInputs = 50;
 
         readonly List<Line> lines = new List<Line>();
         readonly List<string> history = new List<string>();
         int historyIndex = -1;
+        string draft;       // what was typed before Up started browsing the history
         string input = "";
         int scroll;
         int openFrame;
-        bool swallowNext;   // the open key's own character event is still to come
+        bool swallowNext;   // the character event of the key press that opened the chat is still to come
         CursorLockMode savedLock;
         bool savedVisible;
+
+        // input editing: caret + anchor = selection (anchor == caret means nothing is selected)
+        int caret;
+        int anchor;
+        float inputScroll;      // how far the typed text is scrolled to the left, in chat pixels
+        float blinkEpoch;       // caret blink restarts on every edit / move
+        bool mouseSelecting;    // left button went down inside the input bar and is still held
+        Rect imInput;           // IMGUI renderer: where the input bar was last drawn (chat units), for mouse hit tests
+
+        // EventSystem navigation (arrows / submit on the game's own uGUI) is switched off while typing
+        UnityEngine.EventSystems.EventSystem navSystem;
+        bool navWasEnabled;
 
         // tab completion
         class Sug
@@ -45,10 +62,8 @@ namespace UniversalChat
         int collectStart;      // scratch: first start reported while collecting (-1 = none yet)
         string lastInput;
         int lastCaret = -1;
-        int caret;
 
         // prefs
-        MelonPreferences_Entry<KeyCode> cfgOpenKey;
         MelonPreferences_Entry<string> cfgName;
         MelonPreferences_Entry<int> cfgFontSize;
         MelonPreferences_Entry<float> cfgScale;
@@ -66,6 +81,7 @@ namespace UniversalChat
         MelonPreferences_Entry<int> cfgOpenLines;
         MelonPreferences_Entry<int> cfgMaxHistory;
         MelonPreferences_Entry<bool> cfgUnlockCursor;
+        MelonPreferences_Entry<bool> cfgBlockInput;
         MelonPreferences_Entry<bool> cfgRichInput;
         MelonPreferences_Entry<bool> cfgDebug;
         MelonPreferences_Entry<string> cfgRenderer;
@@ -81,7 +97,6 @@ namespace UniversalChat
             Instance = this;
 
             var cat = MelonPreferences.CreateCategory("UniversalChat");
-            cfgOpenKey      = cat.CreateEntry("OpenKey", KeyCode.T);
             cfgName         = cat.CreateEntry("PlayerName", "Player");
             cfgFontSize     = cat.CreateEntry("FontSize", 16);
             cfgScale        = cat.CreateEntry("Scale", 1f);
@@ -99,35 +114,47 @@ namespace UniversalChat
             cfgOpenLines    = cat.CreateEntry("VisibleLinesOpen", 20);
             cfgMaxHistory   = cat.CreateEntry("MaxHistory", 200);
             cfgUnlockCursor = cat.CreateEntry("UnlockCursorWhileOpen", true);
+            cfgBlockInput   = cat.CreateEntry("BlockGameInput", true, description: "While the chat is open, hide keyboard and mouse input from the game (legacy UnityEngine.Input, IMGUI events, EventSystem navigation).");
             cfgRichInput    = cat.CreateEntry("AllowRichTextInput", false);
             cfgDebug        = cat.CreateEntry("DebugInput", false);
             cfgRenderer     = cat.CreateEntry("Renderer", "UGUI");   // "UGUI" or "IMGUI"
             cfgTextEngine   = cat.CreateEntry("TextEngine", "AUTO"); // uGUI only: "AUTO" (TextMeshPro if usable) or "LEGACY"
 
             ChatAPI.LocalName = cfgName.Value;
+            ChatAPI.BlockGameInput = cfgBlockInput.Value;
             useUgui = string.Equals(cfgRenderer.Value, "UGUI", StringComparison.OrdinalIgnoreCase);
 
+            InputBlocker.Install();
         }
 
         // ------------------------------------------------------------ state
 
-        internal void SetOpen(bool open)
+        internal void SetOpen(bool open, string initialText)
         {
             if (ChatAPI.IsOpen == open) return;
-            if (open && (!ChatAPI.Enabled || !ChatAPI.CanOpen())) return;
+            if (open && !ChatAPI.Enabled) return;
+            if (open && !CanOpenNow()) return;
 
             ChatAPI.IsOpen = open;
             scroll = 0;
             ClearSuggestions();
             lastInput = null;
+            mouseSelecting = false;
 
             if (open)
             {
                 openFrame = Time.frameCount;
-                input = "";
-                caret = 0;
+                input = (initialText ?? "").Replace("\r", "").Replace("\n", " ");
+                if (input.Length > MaxInput) input = input.Substring(0, MaxInput);
+                caret = anchor = input.Length;
+                inputScroll = 0f;
+                uLastDisplay = null;   // uGUI: redraw text / caret / scroll for the new session
+                blinkEpoch = Time.unscaledTime;
                 historyIndex = -1;
-                swallowNext = false;   // armed by the open-key handler in HandleKeys (not by ChatAPI.Open())
+                draft = null;
+                // Whoever opened the chat did it on a key press, and that same press still delivers a character
+                // event (and for Enter / Escape a key event) to OnGUI this frame or the next. Dropped in HandleEvent.
+                swallowNext = true;
 
                 savedLock = Cursor.lockState;
                 savedVisible = Cursor.visible;
@@ -139,27 +166,65 @@ namespace UniversalChat
                 Cursor.visible = savedVisible;
             }
 
+            SetNavigationBlocked(open);
             ChatAPI.RaiseOpenState(open);
+        }
+
+        static bool CanOpenNow()
+        {
+            try { return ChatAPI.CanOpen == null || ChatAPI.CanOpen(); }
+            catch (Exception ex) { MelonLogger.Error(ex); return false; }
+        }
+
+        /// <summary>Stops the game's uGUI EventSystem from moving the selection / pressing buttons with the keys typed here.</summary>
+        void SetNavigationBlocked(bool block)
+        {
+            try
+            {
+                if (block)
+                {
+                    if (!ChatAPI.BlockGameInput) return;
+                    var es = UnityEngine.EventSystems.EventSystem.current;
+                    if (es == null) return;
+                    navSystem = es;
+                    navWasEnabled = es.sendNavigationEvents;
+                    es.sendNavigationEvents = false;
+                }
+                else if (navSystem != null)
+                {
+                    navSystem.sendNavigationEvents = navWasEnabled;
+                    navSystem = null;
+                }
+                else navSystem = null;
+            }
+            catch { navSystem = null; }
         }
 
         void AddLine(string text)
         {
-            if (!tmpActive) text = ChatFormat.StripSprites(text);   // only TextMeshPro can draw <sprite> tags
+            string plain = ChatFormat.StripSprites(text);
             lines.Add(new Line
             {
                 Text = text,
-                Shadow = ChatFormat.ForShadow(text),
+                Plain = plain,
+                Shadow = ChatFormat.ForShadow(plain),
                 Time = Time.unscaledTime
             });
             int max = Mathf.Max(20, cfgMaxHistory.Value);
             if (lines.Count > max) lines.RemoveRange(0, lines.Count - max);
         }
 
+        /// <summary>The text a renderer should draw for a line: sprite tags only survive with TextMeshPro.</summary>
+        static string Shown(Line l) { return tmpActive ? l.Text : l.Plain; }
+
         public override void OnUpdate()
         {
-            if (ChatAPI.ClearRequested) { ChatAPI.ClearRequested = false; lines.Clear(); scroll = 0; }
             string s;
-            while (ChatAPI.Incoming.TryDequeue(out s)) AddLine(s);
+            while (ChatAPI.Incoming.TryDequeue(out s))
+            {
+                if (ReferenceEquals(s, ChatAPI.ClearToken)) { lines.Clear(); scroll = 0; }
+                else AddLine(s);
+            }
         }
 
         public override void OnLateUpdate()
@@ -171,6 +236,13 @@ namespace UniversalChat
                 Cursor.visible = true;
             }
 
+            // the game may have swapped its EventSystem (scene load) while the chat is open
+            if (ChatAPI.IsOpen && ChatAPI.BlockGameInput && UnityEngine.EventSystems.EventSystem.current != navSystem)
+            {
+                SetNavigationBlocked(false);
+                SetNavigationBlocked(true);
+            }
+
             if (useUgui)
             {
                 if (ChatAPI.IsOpen) RefreshSuggestions();
@@ -180,29 +252,153 @@ namespace UniversalChat
 
         // ------------------------------------------------------------ input
 
-        void HandleKeys(Event e)
-        {
-            if (cfgDebug.Value && e.type == EventType.KeyDown)
-                LoggerInstance.Msg("KeyDown key=" + e.keyCode + " char=" + (int)e.character + " open=" + ChatAPI.IsOpen);
+        // The chat has no open key: the adapter calls ChatAPI.Open(). Everything below only runs while it is open.
 
-            if (e.type == EventType.ScrollWheel && ChatAPI.IsOpen)
+        bool HasSel { get { return anchor != caret; } }
+        int SelStart { get { return Mathf.Min(anchor, caret); } }
+        int SelEnd { get { return Mathf.Max(anchor, caret); } }
+
+        void ClampEdit()
+        {
+            if (input == null) input = "";
+            caret = Mathf.Clamp(caret, 0, input.Length);
+            anchor = Mathf.Clamp(anchor, 0, input.Length);
+        }
+
+        /// <summary>Moves the caret. extend = keep the anchor, so the text between them becomes selected.</summary>
+        void SetCaret(int pos, bool extend)
+        {
+            caret = Mathf.Clamp(pos, 0, input.Length);
+            if (!extend) anchor = caret;
+            blinkEpoch = Time.unscaledTime;
+        }
+
+        void SetInput(string text, int caretPos)
+        {
+            input = text ?? "";
+            SetCaret(caretPos, false);
+        }
+
+        void DeleteRange(int from, int to)
+        {
+            from = Mathf.Clamp(from, 0, input.Length);
+            to = Mathf.Clamp(to, from, input.Length);
+            if (to == from) return;
+            input = input.Remove(from, to - from);
+            SetCaret(from, false);
+            historyIndex = -1;
+        }
+
+        string SelectedText { get { return HasSel ? input.Substring(SelStart, SelEnd - SelStart) : ""; } }
+
+        static bool IsWordChar(char c) { return char.IsLetterOrDigit(c) || c == '_'; }
+
+        /// <summary>Start of the word before i (Ctrl+Left, Ctrl+Backspace).</summary>
+        int WordLeft(int i)
+        {
+            i = Mathf.Clamp(i, 0, input.Length);
+            while (i > 0 && input[i - 1] == ' ') i--;
+            if (i > 0)
             {
-                scroll += e.delta.y < 0f ? 1 : -1;
+                bool w = IsWordChar(input[i - 1]);
+                while (i > 0 && input[i - 1] != ' ' && IsWordChar(input[i - 1]) == w) i--;
+            }
+            return i;
+        }
+
+        /// <summary>Start of the next word after i (Ctrl+Right, Ctrl+Delete).</summary>
+        int WordRight(int i)
+        {
+            int n = input.Length;
+            i = Mathf.Clamp(i, 0, n);
+            if (i < n)
+            {
+                bool w = IsWordChar(input[i]);
+                while (i < n && input[i] != ' ' && IsWordChar(input[i]) == w) i++;
+            }
+            while (i < n && input[i] == ' ') i++;
+            return i;
+        }
+
+        /// <summary>Double click: selects the word (or the run of spaces) under index i.</summary>
+        void SelectWordAt(int i)
+        {
+            int n = input.Length;
+            if (n == 0) { SetCaret(0, false); return; }
+            i = Mathf.Clamp(i, 0, n - 1);
+
+            int a = i, b = i;
+            if (input[i] == ' ')
+            {
+                while (a > 0 && input[a - 1] == ' ') a--;
+                while (b < n && input[b] == ' ') b++;
+            }
+            else
+            {
+                bool w = IsWordChar(input[i]);
+                while (a > 0 && input[a - 1] != ' ' && IsWordChar(input[a - 1]) == w) a--;
+                while (b < n && input[b] != ' ' && IsWordChar(input[b]) == w) b++;
+            }
+            anchor = a;
+            SetCaret(b, true);
+        }
+
+        void Copy()
+        {
+            if (!HasSel) return;
+            try { GUIUtility.systemCopyBuffer = SelectedText; } catch { }
+        }
+
+        void Paste()
+        {
+            try { Insert(GUIUtility.systemCopyBuffer); } catch { }
+        }
+
+        void HandleEvent(Event e)
+        {
+            if (!ChatAPI.IsOpen) return;
+
+            switch (e.type)
+            {
+                case EventType.ScrollWheel:
+                    scroll += e.delta.y < 0f ? 1 : -1;
+                    e.Use();
+                    return;
+
+                case EventType.MouseDown:
+                case EventType.MouseDrag:
+                case EventType.MouseUp:
+                    HandleMouse(e);
+                    return;
+
+                case EventType.KeyUp:
+                    e.Use();   // typing is ours: nobody else's IMGUI gets to see it either
+                    return;
+
+                case EventType.KeyDown:
+                    break;
+
+                default:
+                    return;
+            }
+
+            if (cfgDebug.Value)
+                LoggerInstance.Msg("KeyDown key=" + e.keyCode + " char=" + (int)e.character + " ctrl=" + e.control + " alt=" + e.alt + " shift=" + e.shift);
+
+            // The key press that opened the chat (Enter, T, /, ...) is still being delivered in the frame it opened in:
+            // it must neither submit nor type anything.
+            if (Time.frameCount <= openFrame)
+            {
+                if (e.character != '\0') swallowNext = false;   // that was the opener's character event, nothing left to swallow
                 e.Use();
                 return;
             }
 
-            if (e.type != EventType.KeyDown) return;
+            ClampEdit();
 
-            if (!ChatAPI.IsOpen)
-            {
-                if (e.keyCode == cfgOpenKey.Value)
-                {
-                    SetOpen(true);
-                    if (ChatAPI.IsOpen) { swallowNext = true; e.Use(); }
-                }
-                return;
-            }
+            // Ctrl/Cmd = shortcut. Not when Alt is down too: on Windows AltGr (needed for @, {, [ on many layouts) is Ctrl+Alt.
+            bool ctrl = (e.control || e.command) && !e.alt;
+            bool shift = e.shift;
 
             switch (e.keyCode)
             {
@@ -210,37 +406,65 @@ namespace UniversalChat
                 case KeyCode.KeypadEnter:
                     SubmitInput(); e.Use(); return;
                 case KeyCode.Escape:
-                    SetOpen(false); e.Use(); return;
+                    SetOpen(false, null); e.Use(); return;
+
                 case KeyCode.UpArrow:
-                    if (!MoveSuggestion(-1)) Recall(-1);
+                    // while browsing the history Up/Down keep browsing it, even if the recalled line has suggestions
+                    if (historyIndex != -1 || !MoveSuggestion(-1)) Recall(-1);
                     e.Use(); return;
                 case KeyCode.DownArrow:
-                    if (!MoveSuggestion(1)) Recall(1);
+                    if (historyIndex != -1 || !MoveSuggestion(1)) Recall(1);
                     e.Use(); return;
+                case KeyCode.PageUp:
+                    scroll += Mathf.Max(1, cfgOpenLines.Value / 2); e.Use(); return;
+                case KeyCode.PageDown:
+                    scroll -= Mathf.Max(1, cfgOpenLines.Value / 2); e.Use(); return;
+
                 case KeyCode.Tab:
                     AcceptSuggestion(); e.Use(); return;
+
                 case KeyCode.Backspace:
-                    if (caret > 0 && caret <= input.Length) { input = input.Remove(caret - 1, 1); caret--; }
+                    if (HasSel) DeleteRange(SelStart, SelEnd);
+                    else if (caret > 0) DeleteRange(ctrl ? WordLeft(caret) : caret - 1, caret);
                     e.Use(); return;
                 case KeyCode.Delete:
-                    if (caret < input.Length) input = input.Remove(caret, 1);
+                    if (HasSel) DeleteRange(SelStart, SelEnd);
+                    else if (caret < input.Length) DeleteRange(caret, ctrl ? WordRight(caret) : caret + 1);
                     e.Use(); return;
+
                 case KeyCode.LeftArrow:
-                    caret = Mathf.Max(0, caret - 1); e.Use(); return;
+                    if (!shift && HasSel) SetCaret(SelStart, false);
+                    else SetCaret(ctrl ? WordLeft(caret) : caret - 1, shift);
+                    e.Use(); return;
                 case KeyCode.RightArrow:
-                    caret = Mathf.Min(input.Length, caret + 1); e.Use(); return;
+                    if (!shift && HasSel) SetCaret(SelEnd, false);
+                    else SetCaret(ctrl ? WordRight(caret) : caret + 1, shift);
+                    e.Use(); return;
                 case KeyCode.Home:
-                    caret = 0; e.Use(); return;
+                    SetCaret(0, shift); e.Use(); return;
                 case KeyCode.End:
-                    caret = input.Length; e.Use(); return;
+                    SetCaret(input.Length, shift); e.Use(); return;
+
+                case KeyCode.A:
+                    if (ctrl) { anchor = 0; SetCaret(input.Length, true); e.Use(); return; }
+                    break;
+                case KeyCode.C:
+                    if (ctrl) { Copy(); e.Use(); return; }
+                    break;
+                case KeyCode.X:
+                    if (ctrl) { Copy(); DeleteRange(SelStart, SelEnd); e.Use(); return; }
+                    break;
                 case KeyCode.V:
-                    if (e.control || e.command) { try { Insert(GUIUtility.systemCopyBuffer); } catch { } e.Use(); return; }
+                    if (ctrl) { Paste(); e.Use(); return; }
+                    break;
+                case KeyCode.Insert:
+                    if (shift) { Paste(); e.Use(); return; }
+                    if (ctrl) { Copy(); e.Use(); return; }
                     break;
             }
 
-            // The key press that opened the chat is followed by a separate character event for the same press.
-            // Drop it by timing, not by comparing characters: on another keyboard layout (Russian, ...) the
-            // same physical key types a different character, so "is it a 't'?" never matches.
+            // Drop the character event of the key that opened the chat, by timing, not by comparing characters:
+            // on another keyboard layout (Russian, ...) the same physical key types a different character.
             if (swallowNext && Time.frameCount - openFrame > 1) swallowNext = false;
             if (swallowNext && e.character != '\0')
             {
@@ -250,23 +474,121 @@ namespace UniversalChat
             }
 
             // Typed characters are collected here instead of via GUI.TextField (see DrawInput).
-            if (e.character != '\0' && !char.IsControl(e.character))
-            {
+            if (!ctrl && e.character != '\0' && !char.IsControl(e.character))
                 Insert(e.character.ToString());
-                e.Use();
+
+            e.Use();   // whatever it was, the game's IMGUI does not get it
+        }
+
+        // ---- mouse: click / drag / double click / triple click in the input bar
+
+        /// <summary>Where a screen position is relative to the typed text, in chat pixels (scroll included).</summary>
+        bool InputTextX(Vector2 guiPos, out float textX)
+        {
+            textX = 0f;
+            if (useUgui)
+            {
+                if (!uguiReady) return false;
+                Vector2 sp = new Vector2(guiPos.x, Screen.height - guiPos.y);
+                Vector2 local;
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(uInputRect, sp, null, out local);
+                textX = local.x - 4f + inputScroll;
+                return RectTransformUtility.RectangleContainsScreenPoint(uInputRect, sp, null);
+            }
+
+            float k = Mathf.Max(0.01f, guiScale);
+            Vector2 p = guiPos / k;
+            textX = p.x - (imInput.x + 4f) + inputScroll;
+            return imInput.Contains(p);
+        }
+
+        void HandleMouse(Event e)
+        {
+            // the game's IMGUI never sees clicks while the chat is open
+            e.Use();
+            if (e.button != 0) return;
+
+            if (e.type == EventType.MouseUp) { mouseSelecting = false; return; }
+
+            float x;
+            bool inside = InputTextX(e.mousePosition, out x);
+
+            if (e.type == EventType.MouseDown)
+            {
+                if (!inside) return;
+                ClampEdit();
+                mouseSelecting = true;
+                int idx = HitTest(x);
+                if (e.clickCount >= 3) { anchor = 0; SetCaret(input.Length, true); }
+                else if (e.clickCount == 2) SelectWordAt(idx);
+                else SetCaret(idx, e.shift);
+            }
+            else if (e.type == EventType.MouseDrag && mouseSelecting)
+            {
+                SetCaret(HitTest(x), true);   // keeps working outside the bar: x just goes beyond either end
             }
         }
+
+        /// <summary>Index of the character boundary closest to x (chat pixels from the start of the text).</summary>
+        int HitTest(float x)
+        {
+            int n = input.Length;
+            if (n == 0 || x <= 0f) return 0;
+            if (x >= PrefixWidth(n)) return n;
+
+            int lo = 0, hi = n;   // width(lo) <= x < width(hi)
+            while (hi - lo > 1)
+            {
+                int mid = (lo + hi) / 2;
+                if (PrefixWidth(mid) <= x) lo = mid; else hi = mid;
+            }
+            return (x - PrefixWidth(lo)) < (PrefixWidth(hi) - x) ? lo : hi;
+        }
+
+        /// <summary>Width of input[0..count) with whichever renderer is active.</summary>
+        float PrefixWidth(int count)
+        {
+            return useUgui && uguiReady ? PrefixWidthUi(count) : PrefixWidthGui(count);
+        }
+
+        /// <summary>Scrolls the typed text so the caret stays inside the bar (view = width of the visible text area).</summary>
+        void UpdateInputScroll(float view)
+        {
+            float reserve = Mathf.Clamp(cfgFontSize.Value, 8, 64) * 0.6f + 2f;   // room for the end-of-line underscore
+            float cx = PrefixWidth(caret);
+            if (cx - inputScroll > view - reserve) inputScroll = cx - view + reserve;
+            else if (cx - inputScroll < 0f) inputScroll = cx;
+
+            float total = PrefixWidth(input.Length) + reserve;
+            inputScroll = Mathf.Clamp(inputScroll, 0f, Mathf.Max(0f, total - view));
+        }
+
+        static readonly Color SelectionColor = new Color(0.25f, 0.5f, 1f, 0.55f);
 
         void Insert(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
-            text = text.Replace("\r", "").Replace("\n", " ");
-            int room = 256 - input.Length;
+
+            var sb = new System.Text.StringBuilder(text.Length);
+            foreach (char c in text)
+            {
+                if (c == '\t') sb.Append(' ');
+                else if (c == '\n') sb.Append(' ');
+                else if (!char.IsControl(c)) sb.Append(c);   // also drops \r
+            }
+            text = sb.ToString();
+            if (text.Length == 0) return;
+
+            ClampEdit();
+            if (HasSel) DeleteRange(SelStart, SelEnd);   // typing / pasting replaces the selection
+
+            int room = MaxInput - input.Length;
             if (room <= 0) return;
             if (text.Length > room) text = text.Substring(0, room);
-            caret = Mathf.Clamp(caret, 0, input.Length);
+
             input = input.Insert(caret, text);
-            caret += text.Length;
+            SetCaret(caret + text.Length, false);
+            historyIndex = -1;
         }
 
         void SubmitInput()
@@ -278,20 +600,31 @@ namespace UniversalChat
             if (text.Length > 0)
             {
                 if (history.Count == 0 || history[history.Count - 1] != text) history.Add(text);
-                if (history.Count > 50) history.RemoveAt(0);
-                ChatAPI.Submit(text);
+                if (history.Count > MaxSavedInputs) history.RemoveAt(0);
             }
-            SetOpen(false);
+
+            // close first: the handler then runs with the game getting its input back, and may even re-open the chat
+            SetOpen(false, null);
+            if (text.Length > 0) ChatAPI.Submit(text);
         }
 
         void Recall(int dir)
         {
             if (history.Count == 0) return;
-            if (historyIndex == -1) historyIndex = history.Count;
+            if (historyIndex == -1)
+            {
+                if (dir > 0) return;            // already at the line being typed
+                draft = input;                  // keep it, Down at the end brings it back
+                historyIndex = history.Count;
+            }
+
             historyIndex = Mathf.Clamp(historyIndex + dir, 0, history.Count);
-            if (historyIndex >= history.Count) { historyIndex = -1; input = ""; }
-            else input = history[historyIndex];
-            caret = input.Length;
+            if (historyIndex >= history.Count)
+            {
+                historyIndex = -1;
+                SetInput(draft, (draft ?? "").Length);
+            }
+            else SetInput(history[historyIndex], history[historyIndex].Length);
         }
 
         // ------------------------------------------------------------ drawing
@@ -328,12 +661,12 @@ namespace UniversalChat
         {
             if (!ChatAPI.Enabled)
             {
-                if (ChatAPI.IsOpen) SetOpen(false);
+                if (ChatAPI.IsOpen) SetOpen(false, null);
                 return;
             }
 
             Event e = Event.current;
-            HandleKeys(e);
+            HandleEvent(e);
             if (useUgui) return;   // uGUI draws the chat; IMGUI is only used for key events then
 
             if (e.type != EventType.Repaint && !ChatAPI.IsOpen) return;
@@ -388,6 +721,7 @@ namespace UniversalChat
         {
             count = Mathf.Clamp(count, 0, input.Length);
             if (count == 0) return 0f;
+            EnsureStyles();
             measure.text = input.Substring(0, count) + "|";
             float a = inputStyle.CalcSize(measure).x;
             measure.text = "|";
@@ -448,7 +782,7 @@ namespace UniversalChat
                 float a = open ? 1f : Fade(now - l.Time);
                 if (a <= 0f) break;   // older lines are even more faded
 
-                measure.text = l.Text;
+                measure.text = l.Plain;
                 int hPx = Mathf.Max(1, Mathf.CeilToInt((lineStyle.CalcHeight(measure, textW) + 2f) * k - 0.001f));
                 yPx -= hPx;
                 float h = hPx / k;
@@ -459,7 +793,7 @@ namespace UniversalChat
 
                 GUI.color = new Color(1f, 1f, 1f, a);
                 if (ShadowOn) GUI.Label(new Rect(x + 5f, y + 2f, textW, h), l.Shadow, shadowStyle);  // drop shadow
-                GUI.Label(new Rect(x + 4f, y + 1f, textW, h), l.Text, lineStyle);
+                GUI.Label(new Rect(x + 4f, y + 1f, textW, h), l.Plain, lineStyle);
 
                 drawn++;
             }
@@ -469,28 +803,39 @@ namespace UniversalChat
         void DrawInput(float x, float y, float w, float h, float blockX, float blockW)
         {
             RefreshSuggestions();
+            imInput = new Rect(x, y, w, h);   // for mouse hit tests in HandleEvent
             if (Event.current.type != EventType.Repaint) return;
 
-            caret = Mathf.Clamp(caret, 0, input.Length);
-            measure.text = input.Substring(0, caret);
-            float caretX = caret == 0 ? 0f : inputStyle.CalcSize(measure).x;
-            float offset = Mathf.Max(0f, caretX - (w - 20f));   // scroll long lines
+            ClampEdit();
+            UpdateInputScroll(w - 8f);
+            float textX = x + 4f - inputScroll;   // where the typed text starts on screen
 
             // the suggestion box lines up with where the typed text actually is on screen
-            if (sugs.Count > 0) DrawSuggestions(x + 4f - offset, y, blockX, blockW);
+            if (sugs.Count > 0) DrawSuggestions(textX, y, blockX, blockW);
 
             GUI.color = new Color(0f, 0f, 0f, Mathf.Clamp01(cfgOpacity.Value + 0.1f));
             GUI.DrawTexture(new Rect(x, y, w, h), Texture2D.whiteTexture);
             GUI.color = Color.white;
 
             GUI.BeginGroup(new Rect(x + 4f, y, w - 8f, h));
-            GUI.Label(new Rect(-offset, 0f, 4000f, h), input, inputStyle);
-            if (((int)(Time.unscaledTime * 2f)) % 2 == 0)
+
+            if (HasSel)
             {
-                if (caret >= input.Length)   // Minecraft-style underscore at the end
-                    GUI.DrawTexture(new Rect(caretX - offset + 1f, h - 6f, inputStyle.fontSize * 0.6f, 2f), Texture2D.whiteTexture);
+                float a = PrefixWidthGui(SelStart), b = PrefixWidthGui(SelEnd);
+                GUI.color = SelectionColor;
+                GUI.DrawTexture(new Rect(-inputScroll + a, 3f, b - a, h - 6f), Texture2D.whiteTexture);
+                GUI.color = Color.white;
+            }
+
+            GUI.Label(new Rect(-inputScroll, 0f, 4000f, h), input, inputStyle);
+
+            if (((int)((Time.unscaledTime - blinkEpoch) * 2f)) % 2 == 0)
+            {
+                float cx = PrefixWidthGui(caret) - inputScroll;
+                if (caret >= input.Length && !HasSel)   // Minecraft-style underscore at the end
+                    GUI.DrawTexture(new Rect(cx + 1f, h - 6f, inputStyle.fontSize * 0.6f, 2f), Texture2D.whiteTexture);
                 else
-                    GUI.DrawTexture(new Rect(caretX - offset, 3f, 1.5f, h - 6f), Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(cx, 3f, 1.5f, h - 6f), Texture2D.whiteTexture);
             }
             GUI.EndGroup();
         }
@@ -777,8 +1122,8 @@ namespace UniversalChat
         {
             if (selectableCount == 0) return;
             Sug s = sugs[Mathf.Clamp(suggestIndex, 0, selectableCount - 1)];
-            input = s.Apply;
-            caret = Mathf.Clamp(s.Caret, 0, input.Length);
+            SetInput(s.Apply, s.Caret);
+            historyIndex = -1;
         }
 
         /// <summary>IMGUI box. textX = where the typed text starts on screen (already scrolled);
